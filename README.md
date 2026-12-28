@@ -4,6 +4,8 @@ An educational prototype that helps beginners explore how real-world news and ma
 
 Everything runs locally in one Python process. Market data is stored in SQLite, the graph is a JSON file, and a FastAPI backend serves both the REST API and a small web UI.
 
+![Invest Lab End-to-End Architecture (v1.2)](docs/architecture_pipeline.png)
+
 ## Table of Contents
 
 - [Educational Scope](#educational-scope)
