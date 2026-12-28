@@ -1471,13 +1471,21 @@
     return notes;
   }
 
+  // Raw numeric value (or "" when unavailable) for dynamic metric tooltips.
+  function tipVal(m, k, tipKey) {
+    if (k === "naive_baseline" && (tipKey === "brier_skill" || tipKey === "accuracy_lift")) return "";
+    const field = { brier_score: "brier_score", brier_skill: "brier_skill_vs_baseline", roc_auc: "roc_auc", accuracy: "accuracy", accuracy_lift: "accuracy_lift_vs_baseline" }[tipKey];
+    const n = field ? wfNum(m[field]) : null;
+    return n === null ? "" : String(n);
+  }
+
   function wfComparisonHtml(t) {
     const rows = [
-      ["Brier Score", "lower is better", (m) => wfFixed(m.brier_score, 3), "brier_score", "min"],
-      ["Brier skill vs baseline", "above 0 beats baseline", (m, k) => (k === "naive_baseline" ? "\u2014" : wfSigned(m.brier_skill_vs_baseline, 3)), null, null],
-      ["ROC-AUC", "higher is better; 0.5 = chance", (m) => wfFixed(m.roc_auc, 3), "roc_auc", "max"],
-      ["Accuracy", "share of weeks classified correctly", (m) => wfPct(m.accuracy, 1), "accuracy", "max"],
-      ["Accuracy lift vs baseline", "above 0 beats baseline", (m, k) => (k === "naive_baseline" ? "\u2014" : wfSigned(wfNum(m.accuracy_lift_vs_baseline) === null ? null : Number(m.accuracy_lift_vs_baseline) * 100, 1) + " pp"), null, null],
+      ["Brier Score", "lower is better", (m) => wfFixed(m.brier_score, 3), "brier_score", "min", "brier_score"],
+      ["Brier skill vs baseline", "above 0 beats baseline", (m, k) => (k === "naive_baseline" ? "\u2014" : wfSigned(m.brier_skill_vs_baseline, 3)), null, null, "brier_skill"],
+      ["ROC-AUC", "higher is better; 0.5 = chance", (m) => wfFixed(m.roc_auc, 3), "roc_auc", "max", "roc_auc"],
+      ["Accuracy", "share of weeks classified correctly", (m) => wfPct(m.accuracy, 1), "accuracy", "max", "accuracy"],
+      ["Accuracy lift vs baseline", "above 0 beats baseline", (m, k) => (k === "naive_baseline" ? "\u2014" : wfSigned(wfNum(m.accuracy_lift_vs_baseline) === null ? null : Number(m.accuracy_lift_vs_baseline) * 100, 1) + " pp"), null, null, "accuracy_lift"],
     ];
     const best = {};
     rows.forEach(([label, , , key, mode]) => {
@@ -1488,11 +1496,11 @@
     let h = '<div class="wf-models">';
     WF_MODELS.forEach(([k, label]) => {
       const m = wfModelMetrics(t, k);
-      h += '<article class="wf-model' + (k === "naive_baseline" ? " is-baseline" : "") + '"><h3>' + esc(label) + (k === "naive_baseline" ? ' <span class="badge">Reference</span>' : "") + "</h3><dl>";
-      rows.forEach(([rl, hint, fmt, key]) => {
+      h += '<article class="wf-model' + (k === "naive_baseline" ? " is-baseline" : "") + '" data-wf-model="' + k + '"><h3>' + esc(label) + (k === "naive_baseline" ? ' <span class="badge">Reference</span>' : "") + "</h3><dl>";
+      rows.forEach(([rl, hint, fmt, key, , tipKey]) => {
         const raw = key ? wfNum(m[key]) : null;
         const isBest = key && raw !== null && best[key] !== undefined && Math.abs(raw - best[key]) < 1e-9;
-        h += '<div class="wf-metric"><dt>' + esc(rl) + '<span class="wf-hint">' + esc(hint) + "</span></dt><dd class=\"num\">" + esc(fmt(m, k)) + (isBest ? ' <span class="wf-best">Best</span>' : "") + "</dd></div>";
+        h += '<div class="wf-metric" data-wf-metric="' + tipKey + '"><dt>' + esc(rl) + '<span class="wf-hint">' + esc(hint) + "</span></dt><dd class=\"num\" data-wf-value=\"" + esc(tipVal(m, k, tipKey)) + "\">" + esc(fmt(m, k)) + (isBest ? ' <span class="wf-best">Best</span>' : "") + "</dd></div>";
       });
       h += "</dl></article>";
     });
@@ -1506,16 +1514,16 @@
     const ho = t.latest_7d_holdout;
     if (!ho || typeof ho !== "object") return '<div class="empty">No latest 7-day holdout is available for this selection.</div>';
     const info = wfTargetInfo(target);
-    let h = '<div class="wf-holdout-head"><div><span class="k">Out-of-sample week</span><span class="v num">' + esc(fmtDay(ho.origin_date)) + " \u2013 " + esc(fmtDay(ho.target_end_date)) + "</span></div>" +
-      '<div><span class="k">Training rows</span><span class="v num">' + esc(ho.train_size ?? "N/A") + "</span></div>" +
-      '<div><span class="k">Actual outcome</span><span class="v">' + esc(wfClassLabel(target, ho.actual_outcome)) + "</span></div>" +
-      '<div><span class="k">7-day forward return</span><span class="v num">' + esc(wfSignedPct(ho.forward_return_pct, 2)) + "</span></div>" +
-      '<div><span class="k">Largest daily move</span><span class="v num">' + (wfNum(ho.max_abs_daily_move_pct) === null ? "N/A" : Math.abs(Number(ho.max_abs_daily_move_pct)).toFixed(2) + "%") + "</span></div></div>";
+    let h = '<div class="wf-holdout-head"><div><span class="k" data-tip-key="wf-origin">Out-of-sample week</span><span class="v num">' + esc(fmtDay(ho.origin_date)) + " \u2013 " + esc(fmtDay(ho.target_end_date)) + "</span></div>" +
+      '<div><span class="k" data-tip-key="wf-train-size">Training rows</span><span class="v num">' + esc(ho.train_size ?? "N/A") + "</span></div>" +
+      '<div><span class="k" data-tip-key="wf-actual">Actual outcome</span><span class="v">' + esc(wfClassLabel(target, ho.actual_outcome)) + "</span></div>" +
+      '<div><span class="k" data-tip-key="wf-fwd-return">7-day forward return</span><span class="v num">' + esc(wfSignedPct(ho.forward_return_pct, 2)) + "</span></div>" +
+      '<div><span class="k" data-tip-key="wf-max-move">Largest daily move</span><span class="v num">' + (wfNum(ho.max_abs_daily_move_pct) === null ? "N/A" : Math.abs(Number(ho.max_abs_daily_move_pct)).toFixed(2) + "%") + "</span></div></div>";
     h += '<div class="wf-holdout-models">';
     WF_MODELS.forEach(([k, label]) => {
       const p = ho.predictions && ho.predictions[k] ? ho.predictions[k] : {};
       const correct = p.predicted_class !== undefined && p.predicted_class !== null && ho.actual_outcome !== undefined && ho.actual_outcome !== null ? Number(p.predicted_class) === Number(ho.actual_outcome) : null;
-      h += '<div class="wf-holdout-model"><h4>' + esc(label) + '</h4><div class="wf-prob num">' + esc(wfProb(p.probability)) + '</div><div class="caption">' + esc(info.probLabel) + '</div>' +
+      h += '<div class="wf-holdout-model" data-wf-model="' + k + '"><h4>' + esc(label) + '</h4><div class="wf-prob num">' + esc(wfProb(p.probability)) + '</div><div class="caption">' + esc(info.probLabel) + '</div>' +
         '<div class="wf-est">Estimate: <strong>' + esc(wfClassLabel(target, p.predicted_class)) + "</strong>" +
         (correct === null ? "" : ' <span class="badge ' + (correct ? "pos" : "neg") + '">' + (correct ? "Matched outcome" : "Did not match") + "</span>") + "</div></div>";
     });
@@ -1538,7 +1546,7 @@
       const w = Number(f.weight) || 0;
       const width = (Math.abs(w) / maxAbs) * 50;
       const dir = w > 0 ? "positive" : w < 0 ? "negative" : "zero";
-      h += '<li class="fw-row"><span class="fw-label">' + esc(wfFeatureLabel(f.feature)) + '</span>' +
+      h += '<li class="fw-row" data-feature="' + esc(f.feature) + '" data-weight="' + esc(String(w)) + '" data-target="' + esc(target) + '"><span class="fw-label">' + esc(wfFeatureLabel(f.feature)) + '</span>' +
         '<span class="fw-track" aria-hidden="true"><span class="fw-bar fw-' + dir + '" style="width:' + width.toFixed(2) + '%"></span></span>' +
         '<span class="fw-val num ' + (w > 0 ? "fw-pos-text" : w < 0 ? "fw-neg-text" : "") + '">' + esc(wfSigned(w, 3)) + '<span class="sr-only"> (' + dir + ")</span></span></li>";
     });

@@ -1,5 +1,7 @@
 # invest-lab-kg
 
+[![CI](https://github.com/arielecamara/invest-lab-kg/actions/workflows/ci.yml/badge.svg)](https://github.com/arielecamara/invest-lab-kg/actions/workflows/ci.yml)
+
 An educational prototype that helps beginners explore how real-world news and macroeconomic releases relate to historical price movements in **Bitcoin (`BTC`)** and **Gold (`XAU`)**. It combines a local SQLite database, an embedded knowledge graph (KG) with deterministic GraphRAG explanations, a paper-trading portfolio with fictional money, and an experimental walk-forward backtester.
 
 Everything runs locally in one Python process. Market data is stored in SQLite, the graph is a JSON file, and a FastAPI backend serves both the REST API and a small web UI.
@@ -21,6 +23,7 @@ Everything runs locally in one Python process. Market data is stored in SQLite, 
 - [Setup](#setup)
 - [Configuration](#configuration)
 - [Data Ingestion and Graph Build](#data-ingestion-and-graph-build)
+- [FAIR / Semantic Graph Export](#fair--semantic-graph-export)
 - [Run the Local Server](#run-the-local-server)
 - [Data Freshness and Incremental Refresh](#data-freshness-and-incremental-refresh)
 - [Local MCP Server for AI Agents](#local-mcp-server-for-ai-agents)
@@ -232,6 +235,8 @@ curl "http://127.0.0.1:8000/api/v1/walk-forward?asset=ALL"
 
 The **Walk-Forward Lab** tab sits between **Year Archive** and **Architecture**. The tab order is Start & Learn, Market Replay, Year Archive, Walk-Forward Lab, Architecture. The tab shows the model comparison, the latest 7-day holdout, feature weights and the weekly folds.
 
+- **Accessible dynamic tooltips.** Small help buttons next to the live results open plain-language tooltips that interpret the current values: `ROC-AUC`, `Accuracy`, `Brier Score`, and `Brier Skill` against `naive_baseline`, plus the feature weights. Each tooltip explains what the metric means and how the shown value compares with the naive baseline. The tooltips work with mouse hover, keyboard focus, and touch or tap, and close with `Escape`.
+
 ## Setup
 
 Requirements: Python 3.12 or newer (developed on Python 3.13) on Linux or macOS. Commands below use the virtual environment directly.
@@ -323,7 +328,58 @@ The slice length is `gdelt.slice_days` in `config/pipeline.yaml` (currently `30`
 
 # Live BTC/USD spot price from CoinGecko
 .venv/bin/python -m invest_edu_kg spot-btc
+
+# FAIR export of kg.json to data/exports/fair/ (see FAIR / Semantic Graph Export)
+.venv/bin/python -m invest_edu_kg export-fair
 ```
+
+**3-year resumable backfill (`backfill-3y`).** This command extends the local history to about 3 years. By default it starts on `2023-11-10` (3 full years plus a lookback buffer for the 30-day baselines and 20-day price features). Unless `--gdelt-only` is set, it first loads multi-year `XAU` and `BTC` daily prices from Yahoo Finance, FRED/ALFRED macro observations (only if `FRED_API_KEY` is set), and the official RSS feeds. It then backfills GDELT news in batches from the start date through `2025-12-23`. `--end-date` sets the end of the price and macro range (default: today, UTC); it does not change the GDELT end date.
+
+The GDELT step is checkpointed. Progress is saved after every batch to `data/checkpoints/backfill_3y.json` and to `ingestion_checkpoints` in the database. Re-running the command skips batches already marked `done` or `empty` and retries failed ones, so an interrupted run can resume. To stay gentle with GDELT's rate limit, requests are spaced out, an HTTP 429 triggers a cooldown and one retry, and the run stops after several HTTP 429 responses in a row. Unless `--no-rebuild-graph` is set, the command then rebuilds movements, links, and `kg.json`, and writes the Neo4j export unless `--no-export-neo4j` is set.
+
+```bash
+# Full 3-year backfill with the default gentle pacing
+.venv/bin/python -m invest_edu_kg backfill-3y
+
+# Only the GDELT news batches, at most 20 batches in this run (resume later)
+.venv/bin/python -m invest_edu_kg backfill-3y --gdelt-only --max-batches 20
+```
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--start-date` | `2023-11-10` | Backfill start date (`YYYY-MM-DD`). |
+| `--end-date` | today (UTC) | End date for prices and macro (`YYYY-MM-DD`). |
+| `--slice-days` | `30` | Length of each GDELT batch window, in days. |
+| `--gdelt-only` | off | Run only the GDELT news batches (skip Yahoo Finance, FRED, and RSS). |
+| `--gdelt-delay` | `16.0` | Seconds to wait between GDELT requests. |
+| `--gdelt-429-cooldown` | `65.0` | Seconds to wait after an HTTP 429 before retrying that batch. |
+| `--max-batches` | no limit | Maximum number of GDELT batches to attempt in this run. |
+| `--max-consecutive-429` | `4` | Stop the GDELT step after this many HTTP 429 responses in a row. |
+| `--no-rss` | off | Skip RSS feed ingestion. |
+| `--no-rebuild-graph` | off | Skip the movement, linking, graph, and Neo4j rebuild after the batches. |
+| `--no-export-neo4j` | off | Skip the Neo4j CSV export. |
+
+## FAIR / Semantic Graph Export
+
+`export-fair` writes the knowledge graph in open, machine-readable formats that follow the FAIR principles (Findable, Accessible, Interoperable, Reusable). It reads `data/graph/kg.json` without changing it and does not open the SQLite database.
+
+```bash
+# Write the three FAIR files to data/exports/fair/
+.venv/bin/python -m invest_edu_kg export-fair
+
+# Optional: choose the input graph and the output folder
+.venv/bin/python -m invest_edu_kg export-fair --kg-path data/graph/kg.json --output-dir data/exports/fair
+```
+
+| File | Contents |
+|---|---|
+| `kg.jsonld` | The graph as JSON-LD 1.1, mapped onto W3C vocabularies: PROV-O (provenance), DCAT, Dublin Core Terms, and Schema.org, plus a project namespace for graph-specific terms. |
+| `kg.ttl` | The same triples serialized as RDF Turtle. |
+| `dataset_dcat.jsonld` | FAIR dataset metadata as a DCAT `dcat:Dataset`: title, description, MIT license, sources, the FRED® attribution, node and edge counts, and the two distributions (`kg.jsonld` and `kg.ttl`). |
+
+The output is deterministic: the same `kg.json` always produces byte-identical files, and the generation time is taken from the graph itself rather than the clock. If the input graph does not exist, the command prints an error and exits with status 2.
+
+`ASSOCIATED_WITH` links are modelled strictly as temporal and contextual associations (`inv:TemporalContextualAssociation`, `inv:associationNature` = `temporal_contextual`). Each one records that a news article or macro release fell within a defined time window before a price movement. They show timing and context only, never a cause.
 
 ## Run the Local Server
 
@@ -426,7 +482,7 @@ Alternatively, use the Python interpreter as the command: `"command": "/path/to/
 .venv/bin/pytest -v
 ```
 
-The tests cover the schema, UTC handling, movement detection, classification, FRED ingestion, gold ingestion and fallback, no-future linking, graph build and Neo4j export, the API, the paper portfolio, the GraphRAG explainer, compliance notices, backtest anti-leakage, the 7-day narrative buildup, data freshness and incremental refresh, the MCP server, and the Walk-Forward Lab. The current suite has **217 passing tests**.
+The tests cover the schema, UTC handling, movement detection, classification, FRED ingestion, gold ingestion and fallback, no-future linking, graph build and Neo4j export, the API, the paper portfolio, the GraphRAG explainer, compliance notices, backtest anti-leakage, the 7-day narrative buildup, data freshness and incremental refresh, the MCP server, the Walk-Forward Lab, the 3-year backfill, the FAIR export, and the UI tooltips. The suite currently collects **253 tests** locally. On GitHub Actions, which checks out the repository without the local `data/` folder, 9 tests that need the stored database, graph, or Neo4j export are skipped, so **244 tests** run there.
 
 ## Optional: Import into Neo4j with Docker
 

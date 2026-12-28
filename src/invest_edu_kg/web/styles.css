@@ -534,3 +534,25 @@ select{min-height:var(--tap);border:1px solid var(--border-strong);border-radius
   .fw-track{grid-area:track}
   .wf-folds-body{padding:0 10px 12px}
 }
+
+/* ===== v1.1: accessible plain-language tooltips ===== */
+.tip-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;margin:0 0 0 5px;padding:0;border-radius:50%;border:1px solid var(--border-strong);background:var(--surface);color:var(--accent);font-size:.72rem;font-weight:750;line-height:1;cursor:pointer;vertical-align:middle;letter-spacing:0;text-transform:none}
+/* Invisible 44x44 px hit area for touch, without changing layout. */
+.tip-btn::after{content:"";position:absolute;left:50%;top:50%;width:44px;height:44px;transform:translate(-50%,-50%);border-radius:50%}
+.tip-btn:hover{background:var(--accent-soft);border-color:var(--accent)}
+.tip-btn[aria-expanded="true"]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.tip-btn:focus-visible{outline:3px solid var(--focus-ring);outline-offset:2px}
+.wf-metric dt .tip-btn,.wf-metric dd .tip-btn{width:18px;height:18px;margin-left:4px;font-size:.68rem}
+.wf-metric dd .tip-btn{font-weight:750}
+.wf-metric dd{white-space:normal}
+.fw-label .tip-btn{width:18px;height:18px;font-size:.68rem}
+.seg > .tip-btn{align-self:center;margin:0 4px 0 2px}
+.buildup-none .tip-btn,.buildup-title .tip-btn{width:18px;height:18px;font-size:.68rem}
+.tip-pop{position:fixed;z-index:90;box-sizing:border-box;max-width:340px;overflow:auto;padding:10px 12px;border-radius:var(--r-md);background:var(--surface-elevated);color:var(--text);border:1px solid var(--border-strong);box-shadow:var(--shadow-md);font-size:var(--fs-small);line-height:1.5;font-weight:450;text-align:left;white-space:normal;overflow-wrap:anywhere;letter-spacing:0;text-transform:none}
+.tip-pop[hidden]{display:none}
+.tip-pop-title{display:block;font-weight:700;color:var(--text);margin-bottom:3px}
+.tip-pop-title[hidden]{display:none}
+.tip-pop-body{display:block;color:var(--text-secondary)}
+[data-theme="dark"] .tip-pop{background:#18243A;border-color:#4A5D80}
+@media (prefers-reduced-motion:no-preference){.tip-pop{animation:tip-in .12s ease-out}}
+@keyframes tip-in{from{opacity:0}to{opacity:1}}

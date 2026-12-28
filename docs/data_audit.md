@@ -326,3 +326,146 @@ All sources are stale (`days_behind >= 1`). No refresh was run, per the Phase 5A
 ### 11.5 Tests
 
 `.venv/bin/pytest -v`: **164 passed** (152 before Phase 5A, plus 12 new tests in `tests/test_phase5a_refresh_and_buildup.py`). Snapshot expectations in `tests/test_phase31_decision6_schema.py` now expect schema `1.2` and 2,461 `ASSOCIATED_WITH` edges (4,635 total).
+
+
+---
+
+## 12. Phase 7 — Local 3-Year Batched Backfill & Walk-Forward Re-evaluation
+
+- **Audit date (UTC):** `2026-12-28` (14:15 Europe/Amsterdam).
+- **Schema version:** `1.2` (unchanged; no schema break).
+- **Pre-write backups:**
+  - `data/backups/invest_edu_before_phase7_3y_20261228T123744Z.db`
+  - `data/backups/kg_before_phase7_3y_20261228T123744Z.json`
+- **Multi-year price & macro sources:**
+  - `XAU`: Yahoo Finance `GC=F` (`yahoo_finance_gc_f`) via `query2.finance.yahoo.com` (`range=5y`, filtered to `2023-11-10..2026-12-28`) — **787** daily closes.
+  - `BTC`: Yahoo Finance `BTC-USD` (`yahoo_finance_btc_usd`) for multi-year history beyond CoinGecko's 365-day free cap (**780** rows, `2023-11-10..2026-12-28`) while preserving all **365** existing `src_coingecko` rows (`2025-12-25..2026-12-24`) — **1,145** total BTC daily closes, 0 duplicates.
+  - `FRED/ALFRED`: `CPIAUCSL` (82 rows, `2023-10-01..2026-11-01`), `DFF` (1,179 rows, `2023-10-01..2026-12-22`), `DTWEXBGS` (1,465 rows, `2023-10-02..2026-12-18`) — **2,726** total macro observations with point-in-time `realtime_start` / `released_at_utc`.
+- **Resumable GDELT historical backfill & RSS:**
+  - Checkpointed in `data/checkpoints/backfill_3y.json` after every 30-day batch with a 3-consecutive-429 circuit breaker.
+  - GDELT DOC 2.0 served 2023–2024 historical articles on 5 completed batches (**432** stored articles across Nov 2023–Apr 2024), while alternating batches hit GDELT's global IP `HTTP 429` rate limit (1 req / 5s). Remaining 2024–2025 slices remain cleanly resumable via `backfill-3y`.
+  - Official RSS feeds added **9** new Dec 2026 articles (CNBC Finance + CoinDesk).
+  - **Honest per-year news coverage (1,848 total):** `2023`: **163**, `2024`: **264**, `2025`: **18**, `2026`: **1,403**.
+
+### 12.1 3-Year SQLite & KG v1.2 Counts
+
+| Item | 1-Year (Phase 5A) | 3-Year (Phase 7) |
+|---|---:|---:|
+| Prices (`XAU` + `BTC`) | 617 (252 + 365) | **1,932** (787 + 1,145) |
+| NewsArticle | 1,412 | **1,848** |
+| MacroObservation | 656 | **2,726** |
+| PriceMovement (`XAU` + `BTC`) | 105 (81 + 24) | **230** (161 + 69) |
+| Source | 1,416 | **1,855** |
+| KG Nodes total | 3,591 | **6,661** |
+| `OF_ASSET` | 105 | **230** |
+| `CITED_IN` | 2,069 | **4,575** |
+| `ASSOCIATED_WITH` `24h_immediate` | 938 | **1,131** |
+| `ASSOCIATED_WITH` `7d_buildup` | 548 | **812** |
+| `ASSOCIATED_WITH` `72h_macro` | 975 | **3,735** |
+| `ASSOCIATED_WITH` total | 2,461 | **5,678** |
+| KG Edges total | 4,635 | **10,483** |
+
+- **Temporal anti-leakage:** **0** violations across `24h_immediate`, `7d_buildup`, and `72h_macro`; **0** overlap between `24h_immediate` and `7d_buildup`.
+- **Neo4j parity:** `kg.json` and `data/exports/neo4j/*.csv` match 1:1 (**6,661** nodes, **10,483** edges, **0** dangling endpoints, schema `1.2`).
+
+### 12.2 Walk-Forward Lab Comparison: 1-Year vs. 3-Year
+
+Runtime on 3-year DB (299 total folds across both assets): **5.34s** (single-threaded BLAS).
+
+| Asset | Target | Model | 1Y Folds | 1Y Brier | 1Y AUC | 1Y Acc | 3Y Folds | 3Y Brier | 3Y AUC | 3Y Acc | 3Y Acc Lift | 3Y Brier Skill |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| XAU | `high_volatility_7d` | `logistic_l2` | 38 | 0.2387 | 0.4083 | 73.7% | **149** | **0.2356** | **0.6696** | **68.5%** | **+8.1%** | **+0.0303** |
+| XAU | `high_volatility_7d` | `hist_gb_shallow` | 38 | 0.2108 | 0.5083 | 73.7% | **149** | 0.2501 | 0.6183 | 64.4% | +4.0% | -0.0293 |
+| XAU | `high_volatility_7d` | `naive_baseline` | 38 | 0.1760 | 0.5167 | 78.9% | **149** | 0.2430 | 0.6250 | 60.4% | 0.0% | 0.0000 |
+| XAU | `direction_up_7d` | `logistic_l2` | 38 | 0.3225 | 0.4972 | 57.9% | **149** | 0.2927 | 0.4778 | 56.4% | -6.7% | -0.2619 |
+| XAU | `direction_up_7d` | `hist_gb_shallow` | 38 | 0.2915 | 0.5568 | 57.9% | **149** | 0.2688 | 0.5240 | 51.7% | -11.4% | -0.1590 |
+| XAU | `direction_up_7d` | `naive_baseline` | 38 | 0.2565 | 0.4787 | 52.6% | **149** | 0.2319 | 0.5275 | 63.1% | 0.0% | 0.0000 |
+| BTC | `high_volatility_7d` | `logistic_l2` | 39 | 0.3437 | 0.4513 | 59.0% | **150** | 0.2499 | 0.5512 | 65.3% | -5.3% | -0.1734 |
+| BTC | `high_volatility_7d` | `hist_gb_shallow` | 39 | 0.2475 | 0.5552 | 66.7% | **150** | 0.2391 | 0.5645 | 66.0% | -4.7% | -0.1227 |
+| BTC | `high_volatility_7d` | `naive_baseline` | 39 | 0.2069 | 0.4805 | 71.8% | **150** | 0.2130 | 0.4860 | 70.7% | 0.0% | 0.0000 |
+| BTC | `direction_up_7d` | `logistic_l2` | 39 | 0.3722 | 0.4918 | 51.3% | **150** | 0.3037 | 0.5102 | 52.7% | -0.7% | -0.2213 |
+| BTC | `direction_up_7d` | `hist_gb_shallow` | 39 | 0.2579 | 0.6087 | 59.0% | **150** | 0.2922 | 0.4923 | 46.7% | -6.7% | -0.1753 |
+| BTC | `direction_up_7d` | `naive_baseline` | 39 | 0.2542 | 0.3995 | 41.0% | **150** | 0.2486 | 0.5423 | 53.3% | 0.0% | 0.0000 |
+
+### 12.3 Resumed GDELT Backfill Pass (2026-12-28)
+
+- **Pre-write backups:** `data/backups/invest_edu_before_gdelt_resume_20261228.db`, `data/backups/kg_before_gdelt_resume_20261228.json`, `data/backups/backfill_3y_checkpoint_before_resume_20261228.json`.
+- **Run:** one resumed GDELT-only pass from `data/checkpoints/backfill_3y.json` (prices, FRED and RSS not re-fetched), `min_delay_sec=8.0`, 3-consecutive-429 circuit breaker, started 14:37 Europe/Amsterdam.
+- **Outcome:** **10** additional batches completed (700 articles returned and stored by those batches, **697** net-new rows after de-duplication); **10** batches ended in HTTP 429 (30 HTTP 429 responses including retries, 10 HTTP 200). The pass was interrupted by a 900 s process timeout at 14:52 while the next slice (`tier2_wires` 2025-01-03..2025-02-01) was in flight, before the circuit breaker tripped. A follow-up continuation at 14:57 retried the earliest failed slices and stopped on the 3-consecutive-429 circuit breaker (14:59) with 0 new articles.
+- **Checkpoint after the pass:** 15 `done`, 13 `failed`, 24 of 52 planned batches not yet attempted (2025 slices). Still resumable via `backfill-3y`.
+- **Honest per-year news coverage (2,545 total):** `2023`: **163**, `2024`: **961**, `2025`: **18**, `2026`: **1,403**. August 2024 remains sparse (both August slices failed with HTTP 429).
+
+| Item | 3-Year (Phase 7, `e2301ae`) | After GDELT resume |
+|---|---:|---:|
+| NewsArticle | 1,848 | **2,545** |
+| Source | 1,855 | **2,552** |
+| PriceMovement (`XAU` + `BTC`) | 230 (161 + 69) | **230** (161 + 69) |
+| KG Nodes total | 6,661 | **8,055** |
+| `CITED_IN` | 4,575 | **5,272** |
+| `ASSOCIATED_WITH` `24h_immediate` | 1,131 | **1,389** |
+| `ASSOCIATED_WITH` `7d_buildup` | 812 | **980** |
+| `ASSOCIATED_WITH` `72h_macro` | 3,735 | **3,735** |
+| `ASSOCIATED_WITH` total | 5,678 | **6,104** |
+| KG Edges total | 10,483 | **11,606** |
+
+- **Temporal anti-leakage:** **0** violations across `24h_immediate`, `7d_buildup`, and `72h_macro`; all 980 buildup links lie 48–192 h before `window_end_utc` (days -7..-2); **0** overlap between `24h_immediate` and `7d_buildup`; **0** duplicate `ASSOCIATED_WITH` pairs.
+- **Neo4j parity:** `kg.json` and `data/exports/neo4j/*.csv` match 1:1 (**8,055** nodes, **11,606** edges, **0** dangling endpoints, schema `1.2`).
+
+| Asset | Target | Model | Folds | Brier before | Brier after | AUC before | AUC after | Acc before | Acc after |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| XAU | `high_volatility_7d` | `logistic_l2` | 149 | 0.2356 | 0.2417 | 0.6696 | 0.6602 | 68.5% | 69.1% |
+| XAU | `high_volatility_7d` | `hist_gb_shallow` | 149 | 0.2501 | 0.2597 | 0.6183 | 0.5981 | 64.4% | 63.8% |
+| XAU | `high_volatility_7d` | `naive_baseline` | 149 | 0.2430 | 0.2430 | 0.6250 | 0.6250 | 60.4% | 60.4% |
+| XAU | `direction_up_7d` | `logistic_l2` | 149 | 0.2927 | 0.2973 | 0.4778 | 0.4776 | 56.4% | 48.3% |
+| XAU | `direction_up_7d` | `hist_gb_shallow` | 149 | 0.2688 | 0.2707 | 0.5240 | 0.5075 | 51.7% | 55.7% |
+| XAU | `direction_up_7d` | `naive_baseline` | 149 | 0.2319 | 0.2319 | 0.5275 | 0.5275 | 63.1% | 63.1% |
+| BTC | `high_volatility_7d` | `logistic_l2` | 150 | 0.2499 | 0.2619 | 0.5512 | 0.4771 | 65.3% | 66.0% |
+| BTC | `high_volatility_7d` | `hist_gb_shallow` | 150 | 0.2391 | 0.2460 | 0.5645 | 0.5538 | 66.0% | 64.7% |
+| BTC | `high_volatility_7d` | `naive_baseline` | 150 | 0.2130 | 0.2130 | 0.4860 | 0.4860 | 70.7% | 70.7% |
+| BTC | `direction_up_7d` | `logistic_l2` | 150 | 0.3037 | 0.3135 | 0.5102 | 0.4941 | 52.7% | 50.7% |
+| BTC | `direction_up_7d` | `hist_gb_shallow` | 150 | 0.2922 | 0.2926 | 0.4923 | 0.4720 | 46.7% | 46.7% |
+| BTC | `direction_up_7d` | `naive_baseline` | 150 | 0.2486 | 0.2486 | 0.5423 | 0.5423 | 53.3% | 53.3% |
+
+The naive baselines are unchanged (they use only price-derived labels). The news-feature models shifted modestly and did not improve consistently; this remains an educational benchmark, not a trading signal.
+
+
+### 12.4 Gentle GDELT Resume (2026-12-28)
+
+- **Pre-write backups:** `data/backups/invest_edu_before_gdelt_gentle_20261228T143945Z.db`, `data/backups/kg_before_gdelt_gentle_20261228T143945Z.json`, `data/backups/backfill_3y_before_gdelt_gentle_20261228T143945Z.json`.
+- **Run:** GDELT-only resume from `data/checkpoints/backfill_3y.json`, unattempted slices first, `--gdelt-delay 17`, `--gdelt-429-cooldown 70`, circuit breaker after 4 consecutive HTTP 429 batches (each failed batch already waited for one 70 s cooldown and retried once). Prices, FRED and RSS were not re-fetched.
+- **Outcome:** **2** additional batches completed (`tier2_wires` and `tier1_3_reg_spec`, 2025-01-03..2025-02-01; 371 articles returned, **126** stored). The next 4 attempted 2025 batches (2025-02-02..2025-04-02, both tier groups) returned HTTP 429 even after the cooldown, so the circuit breaker stopped the pass cleanly at 15:50 Europe/Amsterdam. No further chunks were started.
+- **Checkpoint after the pass:** **17** `done`, **17** `failed`, **18** of 52 planned batches still unattempted. Still resumable.
+- **Honest per-year news coverage (2,671 total):** `2023`: **163**, `2024`: **961**, `2025`: **144**, `2026`: **1,403**.
+
+| Item | After GDELT resume (`b038c55`) | After gentle GDELT resume |
+|---|---:|---:|
+| NewsArticle | 2,545 | **2,671** |
+| Source | 2,552 | **2,678** |
+| PriceMovement (`XAU` + `BTC`) | 230 (161 + 69) | **230** (161 + 69) |
+| KG Nodes total | 8,055 | **8,307** |
+| `CITED_IN` | 5,272 | **5,398** |
+| `ASSOCIATED_WITH` `24h_immediate` | 1,389 | **1,426** |
+| `ASSOCIATED_WITH` `7d_buildup` | 980 | **1,010** |
+| `ASSOCIATED_WITH` `72h_macro` | 3,735 | **3,735** |
+| `ASSOCIATED_WITH` total | 6,104 | **6,171** |
+| KG Edges total | 11,606 | **11,799** |
+
+- **Temporal anti-leakage:** **0** violations across `24h_immediate`, `7d_buildup`, and `72h_macro`; all 1,010 buildup links lie 48.25–192 h before `window_end_utc` (days -7..-2); **0** overlap between `24h_immediate` and `7d_buildup`; **0** duplicate `ASSOCIATED_WITH` pairs.
+- **Neo4j parity:** `kg.json` and `data/exports/neo4j/*.csv` match 1:1 (**8,307** nodes, **11,799** edges, **0** dangling endpoints, schema `1.2`).
+
+| Asset | Target | Model | Folds | Brier before | Brier after | AUC before | AUC after | Acc before | Acc after |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| XAU | `high_volatility_7d` | `logistic_l2` | 149 | 0.2417 | 0.2421 | 0.6602 | 0.6557 | 69.1% | 68.5% |
+| XAU | `high_volatility_7d` | `hist_gb_shallow` | 149 | 0.2597 | 0.2587 | 0.5981 | 0.5995 | 63.8% | 64.4% |
+| XAU | `high_volatility_7d` | `naive_baseline` | 149 | 0.2430 | 0.2430 | 0.6250 | 0.6250 | 60.4% | 60.4% |
+| XAU | `direction_up_7d` | `logistic_l2` | 149 | 0.2973 | 0.2955 | 0.4776 | 0.4812 | 48.3% | 49.0% |
+| XAU | `direction_up_7d` | `hist_gb_shallow` | 149 | 0.2707 | 0.2730 | 0.5075 | 0.5120 | 55.7% | 55.7% |
+| XAU | `direction_up_7d` | `naive_baseline` | 149 | 0.2319 | 0.2319 | 0.5275 | 0.5275 | 63.1% | 63.1% |
+| BTC | `high_volatility_7d` | `logistic_l2` | 150 | 0.2619 | 0.2609 | 0.4771 | 0.4949 | 66.0% | 66.0% |
+| BTC | `high_volatility_7d` | `hist_gb_shallow` | 150 | 0.2460 | 0.2413 | 0.5538 | 0.5712 | 64.7% | 65.3% |
+| BTC | `high_volatility_7d` | `naive_baseline` | 150 | 0.2130 | 0.2130 | 0.4860 | 0.4860 | 70.7% | 70.7% |
+| BTC | `direction_up_7d` | `logistic_l2` | 150 | 0.3135 | 0.3096 | 0.4941 | 0.5071 | 50.7% | 50.0% |
+| BTC | `direction_up_7d` | `hist_gb_shallow` | 150 | 0.2926 | 0.2937 | 0.4720 | 0.4777 | 46.7% | 48.0% |
+| BTC | `direction_up_7d` | `naive_baseline` | 150 | 0.2486 | 0.2486 | 0.5423 | 0.5423 | 53.3% | 53.3% |
+
+The naive baselines are unchanged. The news-feature models moved only slightly and did not improve consistently. This remains an educational benchmark, not a trading signal.
