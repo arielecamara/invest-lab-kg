@@ -1,0 +1,82 @@
+# Editable pipeline configuration (Decisions 4 & 5).
+version: 1
+
+horizon:
+  initial_months: 12
+
+assets:
+  BTC:
+    name: "Bitcoin"
+    asset_class: "crypto"
+    quote_currency: "USD"
+    price_source: "coingecko"
+    movement_threshold_pct: 5.0
+    description: "High-volatility digital asset sensitive to regulation, ETF flows, and market incidents."
+  XAU:
+    name: "Gold"
+    asset_class: "commodity"
+    quote_currency: "USD"
+    price_source: "yahoo_finance_gc_f"
+    movement_threshold_pct: 1.5
+    description: "Macro-driven precious metal sensitive to interest rates, inflation, USD, and geopolitical shocks."
+
+movement_detection:
+  rule_id: "daily_close_to_close_abs_return_v1"
+  granularity: "1d"
+
+linking:
+  event_lookback_hours: 24
+  macro_lookback_hours: 72
+  event_link_rule: "strict_utc_lookback_24h_v1"
+  macro_link_rule: "strict_utc_macro_lookback_72h_v1"
+  # Phase 5A (KG schema v1.2): 7-day narrative buildup, strictly before each PriceMovement.
+  # Day offsets are calendar days before the movement date (UTC date of window_end_utc).
+  # Buildup window: days -7..-2 (6 days). Baseline window: days -37..-8 (30 days).
+  # An article also has to be published strictly before the 24h immediate lookback starts
+  # (window_start_utc - event_lookback_hours), so buildup never overlaps 24h_immediate links.
+  # baseline_30d_avg = baseline_total / 30.
+  # effective_baseline = max(baseline_30d_avg, buildup_baseline_floor); the floor keeps the
+  # ratio finite when the baseline is empty (sparse early-window data).
+  # buildup_ratio = round((buildup_count / 6) / effective_baseline, 4).
+  # days_elevated = distinct buildup days with >= 1 article and count > baseline_30d_avg.
+  # Trigger: buildup_ratio >= buildup_min_ratio AND days_elevated >= buildup_min_days_elevated
+  #          AND buildup_count >= buildup_min_articles.
+  # Linked articles: trust_tier <= buildup_max_trust_tier (Tier 1 and Tier 2 only).
+  buildup_start_days: 7
+  buildup_end_days: 2
+  baseline_start_days: 37
+  baseline_end_days: 8
+  buildup_min_ratio: 1.5
+  buildup_min_days_elevated: 2
+  buildup_min_articles: 2
+  buildup_max_trust_tier: 2
+  buildup_baseline_floor: 0.0333
+  buildup_link_rule: "strict_utc_buildup_7d_v1"
+
+event_categories:
+  - central_banks_rates
+  - inflation
+  - geopolitics
+  - crypto_regulation
+  - etfs_institutional
+  - hacks_incidents
+
+rate_limits:
+  coingecko_min_delay_sec: 3.0
+  yahoo_finance_min_delay_sec: 1.0
+  gdelt_min_delay_sec: 7.0
+  fred_min_delay_sec: 1.0
+  max_retries: 4
+  backoff_base_sec: 7.0
+  connect_timeout_sec: 20.0
+  read_timeout_sec: 30.0
+
+gdelt:
+  slice_days: 30
+  max_records_per_slice: 250
+
+# Phase 5A: data freshness. A source is stale when its latest recorded UTC date is at least
+# stale_after_days calendar days before today (UTC). Gold (XAU) trades on weekdays only, so a
+# weekend can make XAU look 1-2 days behind without any missing data.
+freshness:
+  stale_after_days: 1

@@ -1,0 +1,56 @@
+# Phase 4: official RSS 2.0 feeds (approved free official feeds).
+# Every feed domain must also be on the 3-tier allowlist in config/trusted_sources.yaml.
+# Articles are classified with the deterministic multi-label keyword rules in
+# config/event_categories.yaml, matched against "title + summary".
+#
+# fallback_category (optional, feed level): applied only when "title + summary" matches no
+# category keyword. Used for official central-bank press feeds, whose releases are monetary
+# policy material by definition. Leave empty/null to drop unmatched items (GDELT behaviour).
+version: 1
+
+defaults:
+  min_delay_sec: 2.0
+  summary_max_chars: 1000
+  # Re-use today's cached raw XML for a feed instead of downloading it again (same-day resume).
+  reuse_same_day_cache: true
+
+feeds:
+  - id: fed_monetary_policy
+    name: "Federal Reserve Monetary Policy"
+    url: "https://www.federalreserve.gov/feeds/press_monetary.xml"
+    domain: federalreserve.gov
+    trust_tier: 1
+    fallback_category: central_banks_rates
+    enabled: true
+
+  - id: ecb_press
+    name: "ECB Press Releases"
+    url: "https://www.ecb.europa.eu/rss/press.html"
+    domain: ecb.europa.eu
+    trust_tier: 1
+    fallback_category: central_banks_rates
+    enabled: true
+
+  - id: cnbc_economy
+    name: "CNBC Economy"
+    url: "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258"
+    domain: cnbc.com
+    trust_tier: 2
+    fallback_category: null
+    enabled: true
+
+  - id: cnbc_finance
+    name: "CNBC Finance"
+    url: "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664"
+    domain: cnbc.com
+    trust_tier: 2
+    fallback_category: null
+    enabled: true
+
+  - id: coindesk
+    name: "CoinDesk Official RSS"
+    url: "https://www.coindesk.com/arc/outboundfeeds/rss/"
+    domain: coindesk.com
+    trust_tier: 3
+    fallback_category: null
+    enabled: true

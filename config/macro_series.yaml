@@ -1,0 +1,19 @@
+# FRED macro series configuration (used only when FRED_API_KEY is set).
+version: 1
+
+series:
+  DFF:
+    name: "Federal Funds Effective Rate"
+    unit: "percent"
+    relevant_assets: ["XAU", "BTC"]
+    estimated_release_lag_days: 1
+  CPIAUCSL:
+    name: "Consumer Price Index for All Urban Consumers (US)"
+    unit: "index"
+    relevant_assets: ["XAU", "BTC"]
+    estimated_release_lag_days: 15
+  DTWEXBGS:
+    name: "Nominal Broad U.S. Dollar Index"
+    unit: "index"
+    relevant_assets: ["XAU", "BTC"]
+    estimated_release_lag_days: 5

@@ -1,0 +1,144 @@
+# Deterministic GDELT DOC 2.0 queries, keyword filters, and asset relevance per category.
+# All GDELT query terms are >= 4 chars (no short quoted phrases) to satisfy GDELT DOC 2.0 rules.
+# Priority order resolves ties when an article matches multiple categories.
+version: 1
+
+priority_order:
+  - hacks_incidents
+  - crypto_regulation
+  - etfs_institutional
+  - central_banks_rates
+  - inflation
+  - geopolitics
+
+categories:
+  central_banks_rates:
+    label: "Central Banks & Interest Rates"
+    relevant_assets: ["XAU", "BTC"]
+    gdelt_query: '("interest rate" OR "Federal Reserve" OR "central bank" OR "monetary policy")'
+    include_keywords:
+      - federal reserve
+      - fed
+      - ecb
+      - central bank
+      - interest rate
+      - rate cut
+      - rate hike
+      - monetary policy
+      - powell
+      - lagarde
+      - fomc
+      - basis points
+      - yields
+    exclude_keywords:
+      - sports
+      - football
+      - recipe
+
+  inflation:
+    label: "Inflation"
+    relevant_assets: ["XAU", "BTC"]
+    gdelt_query: '(inflation OR "consumer prices" OR stagflation OR disinflation)'
+    include_keywords:
+      - inflation
+      - cpi
+      - consumer price
+      - pce
+      - ppi
+      - disinflation
+      - stagflation
+      - price pressures
+      - cost of living
+    exclude_keywords:
+      - tire inflation
+      - balloon
+
+  geopolitics:
+    label: "Geopolitical Shocks"
+    relevant_assets: ["XAU", "BTC"]
+    gdelt_query: '(sanctions OR tariffs OR geopolitical OR conflict) (gold OR markets OR bitcoin)'
+    include_keywords:
+      - war
+      - conflict
+      - sanctions
+      - tariff
+      - tariffs
+      - geopolitical
+      - middle east
+      - ukraine
+      - missile
+      - invasion
+      - escalation
+      - ceasefire
+      - safe haven
+    exclude_keywords:
+      - star wars
+      - video game
+
+  crypto_regulation:
+    label: "Crypto Regulation"
+    relevant_assets: ["BTC"]
+    gdelt_query: '(bitcoin OR crypto) (regulation OR regulator OR lawsuit OR enforcement OR stablecoin)'
+    include_keywords:
+      - sec
+      - cftc
+      - mica
+      - esma
+      - regulation
+      - regulatory
+      - regulator
+      - lawsuit
+      - enforcement
+      - ban
+      - bill
+      - congress
+      - compliance
+      - stablecoin
+      - license
+    exclude_keywords: []
+
+  etfs_institutional:
+    label: "ETFs & Institutional Flows"
+    relevant_assets: ["BTC", "XAU"]
+    gdelt_query: '(bitcoin OR gold) (BlackRock OR Fidelity OR institutional OR inflows OR outflows)'
+    include_keywords:
+      - etf
+      - blackrock
+      - fidelity
+      - grayscale
+      - inflow
+      - inflows
+      - outflow
+      - outflows
+      - institutional
+      - treasury
+      - reserve
+      - microstrategy
+      - strategy
+      - spot bitcoin
+      - gold etf
+    exclude_keywords: []
+
+  hacks_incidents:
+    label: "Hacks & Market Incidents"
+    relevant_assets: ["BTC"]
+    gdelt_query: '(crypto OR bitcoin OR exchange) (hacked OR exploit OR stolen OR breach OR fraud)'
+    include_keywords:
+      - hack
+      - hacked
+      - exploit
+      - stolen
+      - breach
+      - fraud
+      - bankruptcy
+      - insolvency
+      - outage
+      - drain
+      - drained
+      - heist
+      - bybit
+      - ftx
+      - mt gox
+    exclude_keywords:
+      - life hack
+      - growth hack

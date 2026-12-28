@@ -1,0 +1,39 @@
+# Three-tier trusted-sources allowlist for news/event ingestion (Decision 4).
+# Domains are matched case-insensitively by exact domain or subdomain suffix.
+version: 1
+
+tiers:
+  1:
+    label: "Central Banks & Regulators"
+    domains:
+      - federalreserve.gov
+      - ecb.europa.eu
+      - bis.org
+      - esma.europa.eu
+      - afm.nl
+      - sec.gov
+      - bankofengland.co.uk
+      - imf.org
+      - cftc.gov
+  2:
+    label: "Established Financial & News Wires"
+    domains:
+      - reuters.com
+      - bloomberg.com
+      - ft.com
+      - wsj.com
+      - cnbc.com
+      - apnews.com
+      - bbc.com
+      - bbc.co.uk
+      - marketwatch.com
+      - barrons.com
+  3:
+    label: "Specialist Crypto & Commodities Press"
+    domains:
+      - coindesk.com
+      - theblock.co
+      - kitco.com
+      - cointelegraph.com
+      - decrypt.co
+      - blockworks.co

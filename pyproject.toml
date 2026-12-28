@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "invest-edu-kg"
+version = "0.1.0"
+description = "Educational beginner investment Knowledge Graph and GraphRAG prototype (Phase 1 MVP)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "mcp>=1.2.0,<2",
+    "httpx>=0.28.0",
+    "networkx>=3.4.0",
+    "pydantic>=2.10.0",
+    "scikit-learn>=1.5.0",
+    "pyyaml>=6.0.2",
+    "uvicorn>=0.34.0",
+]
+
+[project.scripts]
+invest-lab-mcp = "invest_edu_kg.mcp_server:main"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"

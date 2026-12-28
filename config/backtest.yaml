@@ -1,0 +1,26 @@
+# Explicit defaults and constraints for the Anti-Leakage Walk-Forward Backtest (Phase 2).
+# Execution rule: signal evaluated at trading-day close D using only data published <= close D,
+# executed strictly at next trading-day close D+1. No overlapping positions.
+version: 1
+
+defaults:
+  asset_id: "XAU"
+  signal_category: "central_banks_rates"
+  holding_days: 5
+  lookback_hours: 24
+  apply_transaction_cost: false
+  transaction_cost_pct: 0.10
+  initial_capital: 10000.0
+  execution_lag_days: 1
+  allow_overlapping_positions: false
+  min_sample_warning_trades: 15
+
+constraints:
+  holding_days_min: 1
+  holding_days_max: 30
+  lookback_hours_min: 1
+  lookback_hours_max: 72
+  transaction_cost_pct_min: 0.0
+  transaction_cost_pct_max: 2.0
+  initial_capital_min: 100.0
+  initial_capital_max: 10000000.0
