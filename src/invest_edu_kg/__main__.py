@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -90,6 +91,13 @@ def main(argv: list[str] | None = None) -> int:
     p_bf.add_argument("--no-rebuild-graph", action="store_true", help="Skip movement/linking/KG/Neo4j rebuild after batches")
     p_bf.add_argument("--no-rss", action="store_true", help="Skip RSS feed ingestion")
     p_bf.add_argument("--no-export-neo4j", action="store_true", help="Skip Neo4j CSV export")
+
+    p_adv = sub.add_parser(
+        "advice-precompute",
+        help="Compute the daily point-in-time advice history and track record into data/cache/advice (read-only on the database)",
+    )
+    p_adv.add_argument("--force", action="store_true", help="Recompute even if the cache is up to date")
+    p_adv.add_argument("--max-new", type=int, default=None, help="Stop after this many newly computed closes (checkpointed; rerun to resume)")
 
     p_srv.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
 
@@ -182,6 +190,22 @@ def main(argv: list[str] | None = None) -> int:
             rebuild_graph=not args.no_rebuild_graph,
             export_neo4j_files=not args.no_export_neo4j,
         )
+        print(json.dumps(result, indent=2))
+        return 0
+
+    if args.command == "advice-precompute":
+        from invest_edu_kg.services import advice
+
+        result = advice.precompute(
+            settings,
+            force=bool(args.force),
+            max_new=args.max_new,
+            progress=lambda a, d, n: print(f"{a}: {d}/{n}", file=sys.stderr),
+        )
+        if result.get("status") == "ready":
+            result["track_record"] = {
+                a: advice.track_record(settings, a).get("verdict") for a in advice.ADVICE_ASSETS
+            }
         print(json.dumps(result, indent=2))
         return 0
 

@@ -41,8 +41,9 @@ def test_web_assets_exist_and_index_loads_tooltips() -> None:
     for name in ("index.html", "app.js", "styles.css", "tooltips.js"):
         assert (WEB / name).is_file(), name
     html = _read("index.html")
-    assert '<script src="/tooltips.js"></script>' in html
-    assert html.index('src="/app.js"') < html.index('src="/tooltips.js"')
+    # v1.2 adds a cache-busting query string (?v=1.2); accept the plain or versioned tag.
+    assert re.search(r'<script src="/tooltips\.js(\?v=[\w.]+)?"></script>', html)
+    assert html.index('src="/app.js') < html.index('src="/tooltips.js')
     assert 'lang="en"' in html
 
 
@@ -60,7 +61,7 @@ def test_static_assets_served_without_database(tmp_path: Path, monkeypatch: pyte
 
     with TestClient(create_app()) as client:
         for path, needle in (
-            ("/", 'src="/tooltips.js"'),
+            ("/", 'src="/tooltips.js'),
             ("/tooltips.js", "InvestLabTooltips"),
             ("/styles.css", ".tip-pop"),
             ("/app.js", "data-wf-metric"),
@@ -123,7 +124,8 @@ def test_definitions_cover_metrics_models_targets_and_sections() -> None:
     assert "simulated practice balance" in js
     assert "temporal and contextual links" in js
     assert "30-day" in js
-    assert "5-day outcome frequencies" in js
+    assert "use the chat button at the bottom right" in js
+    assert '"day-ask"' not in js
 
 
 def test_every_pipeline_feature_has_a_plain_english_definition() -> None:

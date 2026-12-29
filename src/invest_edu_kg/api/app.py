@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from invest_edu_kg.config import (
 from invest_edu_kg.plugins import load_enabled_plugins
 from invest_edu_kg.refresh import get_data_freshness, refresh_incremental
 from invest_edu_kg.services.explainer import GraphRAGExplainer
+from invest_edu_kg.services.holding_periods import HoldingPeriodsService
 from invest_edu_kg.services.market_context import narrative_buildup_payload
 from invest_edu_kg.services.invest_lab import (
     SUPPORTED_MACRO_SERIES,
@@ -87,12 +89,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Phase 6B: walk-forward lab results are deterministic for a given database snapshot, so they
     # are cached per normalized asset and evicted whenever a confirmed refresh reloads state.
     walk_forward_cache: dict[str, dict[str, Any]] = {}
+    holding_periods_service = HoldingPeriodsService(cfg.sqlite_path)
 
     def reload_cached_state() -> dict[str, Any]:
         reload_state["reload_count"] += 1
         reload_state["last_reload_utc"] = now_utc()
         cleared = len(walk_forward_cache)
         walk_forward_cache.clear()
+        holding_periods_service.clear()
+        invest_lab.direction_reader.clear()
         return {
             "reloaded": True,
             "reload_count": reload_state["reload_count"],
@@ -168,11 +173,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "Refresh was not started. Send {\"confirm\": true} to fetch the missing data, "
                 "relink, and rebuild the knowledge graph.",
             )
+        from invest_edu_kg.services import advice
+
+        try:
+            advice.prepare_incremental_cache(cfg)
+        except Exception:  # advice caching must never prevent a confirmed refresh
+            pass
         try:
             result = refresh_incremental(settings=cfg, export_neo4j_files=True, backup=True)
         except Exception as exc:  # report a clean error without leaking request details
             return _error_response(500, "REFRESH_FAILED", f"Incremental refresh failed: {type(exc).__name__}.")
         reload_info = reload_cached_state()
+        try:
+            # Start incremental advice computation without making the refresh wait for training.
+            advice._start_background(cfg)
+        except Exception:
+            pass
         return {
             "status": "ok",
             "confirmed": True,
@@ -491,6 +507,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # --- Optional Phase 2 Plugins (disabled by default) ---
     for plugin in load_enabled_plugins(enable_tip_check=cfg.enable_phase2_tip_check):
         app.include_router(plugin.router(), prefix="/api/v1")
+
+    # --- Daily agent advice and its track record (read-only, served from data/cache/advice) ---
+
+    def _check_advice_day(value: str | None, name: str) -> str | None:
+        if value is None or not str(value).strip():
+            return None
+        text = str(value).strip()
+        if not is_valid_date(text):
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "INVALID_DATE", "message": f"{name} must be a date in YYYY-MM-DD format."},
+            )
+        return text[:10]
+
+    @app.get("/api/v1/advice/daily", tags=["advice"])
+    def advice_daily(
+        start: str | None = Query(default=None),
+        end: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """Point-in-time daily advice (Buy / Sell / Wait) for BTC and Gold, per calendar day."""
+        from datetime import date as _date
+
+        from invest_edu_kg.services import advice
+
+        s = _check_advice_day(start, "start")
+        e = _check_advice_day(end, "end")
+        if s and e:
+            if s > e:
+                return _error_response(400, "INVALID_RANGE", "start must not be after end.")
+            if (_date.fromisoformat(e) - _date.fromisoformat(s)).days > 1500:
+                return _error_response(400, "INVALID_RANGE", "The requested range is too long.")
+        return advice.daily_advice(cfg, s, e)
+
+    @app.get("/api/v1/advice/track-record", tags=["advice"])
+    def advice_track_record(asset: str = Query(default="BTC")) -> Any:
+        """How the daily advice would have worked: counts, hit rate, follow-advice vs buy & hold."""
+        from invest_edu_kg.services import advice
+
+        key = (asset or "BTC").strip().upper()
+        if key not in advice.ADVICE_ASSETS:
+            return _error_response(400, "INVALID_ASSET", f"Unknown asset '{asset}'. Choose BTC or XAU.")
+        return advice.track_record(cfg, key)
+
+    @app.get("/api/v1/learn/holding-periods", tags=["learn"])
+    def learn_holding_periods() -> Any:
+        """Read-only rolling holding-period statistics for Bitcoin and Gold."""
+        try:
+            return holding_periods_service.get()
+        except (FileNotFoundError, sqlite3.Error):
+            return _error_response(503, "PRICES_UNAVAILABLE", "Stored price data is not available.")
 
     # --- Static Web UI (mounted last) ---
     if WEB_DIR.exists():

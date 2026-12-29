@@ -250,21 +250,26 @@
 
   /* ---------- static tooltip copy ---------- */
   var STATIC_TIPS = {
+    "holding-rolling": { title: "Rolling period", text: "We imagine buying on the first day and selling after a set time, then repeat this starting on the next day, and the next, and so on. Because these periods start close together, they share many of the same days." },
+    "holding-gain": { title: "Ended with a gain", text: "The share of periods in which the price at the end was higher than at the start. Periods that ended at the same or a lower price are not counted as gains." },
+    "holding-median": { title: "Median return", text: "The middle result when all results are sorted from worst to best. Half of the periods did better and half did worse. Return is how much the price changed, as a percentage: +10% means $100 became $110, and \u221210% means $100 became $90." },
+    "holding-extremes": { title: "Worst return", text: "The lowest result of all the periods, comparing the price at the start with the price at the end. The price may have dropped even further at some point in between." },
+    "holding-best": { title: "Best return", text: "The highest result of all the periods, comparing the price at the start with the price at the end." },
+    "holding-windows": { title: "Number of periods", text: "How many starting days were tested for this length of time. Recent days are left out when not enough time has passed since then to complete the period." },
     "learn-header": { title: "Start & Learn", text: "A five-step path for beginners: what investing is, why people invest, what matters, how it works, and guided practice with the Market Replay." },
     "cpi-basket": { title: "Same basket of goods", text: "What the same basket of everyday goods and services costs at the end of the 10-year period, compared with $1,000 at the start. It uses official US CPI-U inflation data (FRED series CPIAUCSL)." },
     "cpi-idle": { title: "Cash kept idle, on paper", text: "Cash left uninvested still shows $1,000 on paper after 10 years. The number does not change, but what it can buy does." },
     "cpi-real": { title: "Cash idle, real value", text: "What the idle $1,000 can actually buy at the end of the period, measured in starting-period prices. It falls when prices rise faster than cash grows." },
     "replay-header": { title: "Market Replay", text: "Step day by day through real daily closing prices with practice money. Place practice trades, then open the Day panel to see the context behind notable moves." },
     "wallet-portfolio": { title: "Portfolio value", text: "Your simulated practice balance: cash plus the current value of practice holdings, priced at that replay day's real closing prices. No real money is involved." },
-    "wallet-cash": { title: "Cash", text: "The part of your simulated practice balance that is not invested in any asset. Buying moves practice cash into holdings; selling moves it back." },
-    "wallet-btc": { title: "Bitcoin (BTC)", text: "Bitcoin's real daily closing price in US dollars on the current replay day, from CoinGecko." },
-    "wallet-gold": { title: "Gold (XAU)", text: "Gold's real daily closing price in US dollars on the current replay day (Yahoo Finance GC=F). On weekends and holidays the last close is carried forward." },
+    "wallet-cash": { title: "Cash", text: "Practice money that you have not invested yet and can still use to buy Bitcoin or Gold. The Holdings amount below it is the combined value of everything you have bought. Buying moves practice cash into holdings; selling moves it back." },
+    "wallet-btc": { title: "Bitcoin (BTC)", text: "The large number is the final market price of one Bitcoin in US dollars on the selected replay day, from CoinGecko, followed by its change since the previous day. The You hold line shows how much Bitcoin you have in your practice portfolio on that day and what that amount is worth at this price." },
+    "wallet-gold": { title: "Gold (XAU)", text: "The large number is the final market price of one troy ounce (oz) of Gold in US dollars on the selected replay day (Yahoo Finance GC=F), followed by its change since the previous day. A troy ounce is the unit used to weigh gold; it is about 31.1 grams. On weekends and holidays the last close is carried forward. The You hold line shows how much Gold you have in your practice portfolio on that day and what that amount is worth at this price." },
     "replay-base100": { title: "Base-100 chart", text: "Each line starts at 100 on 1 December 2026, so you can compare percentage growth of your practice portfolio, Bitcoin, and Gold on the same scale. 110 means 10% above the start." },
-    "day-panel": { title: "Day panel", text: "Context for the current replay day, in three views. Summary lists notable moves with trusted-source news from the 24 hours before the close and nearby macro releases. Mini-Graph draws the move's links to news and macro releases by time and topic (temporal and contextual links). Ask answers questions from stored data, including real 12-month historical 5-day outcome frequencies, which describe the past and do not guarantee future results." },
+    "day-panel": { title: "Day panel", text: "Context for the current replay day, in two views. Summary lists notable moves with trusted-source news from the 24 hours before the close and nearby macro releases. Mini-Graph draws the move's links to news and macro releases by time and topic (temporal and contextual links). To ask a question, use the chat button at the bottom right." },
     "day-summary": { title: "Summary", text: "The day's closing price and notable moves, with trusted-source news published in the 24 hours before the close and nearby macro releases. Links show timing and context." },
     "day-graph": { title: "Mini-Graph", text: "A small knowledge graph for the latest notable move. Lines connect the move to news and macro releases by time and topic (temporal and contextual links). Select a node to read its details." },
     "day-buildup": { title: "7-day narrative buildup", text: "Looks at days -7 to -2 before a move and flags news categories whose coverage was clearly above their own 30-day average. It describes the news climate before the move, as context rather than a cause." },
-    "day-ask": { title: "Ask", text: "Ask about the current day. Answers use stored prices, linked context, and real 12-month historical 5-day outcome frequencies, which describe the past and do not guarantee future results." },
     "archive-header": { title: "Year Archive", text: "Twelve months of price history: notable movements, macro releases, and a backtest explorer for a simple news-based rule." },
     "archive-base100": { title: "Month-end prices, base 100", text: "Bitcoin and Gold month-end closing prices rescaled to start at 100, so their percentage growth over the year can be compared directly." },
     "archive-months": { title: "Monthly change", text: "Pick a month to see how Bitcoin and Gold moved and which notable moves, news, and macro releases were recorded that month." },
@@ -513,10 +518,10 @@
     ["#cpi-stats .stat:nth-child(2) .k", "cpi-idle"],
     ["#cpi-stats .stat:nth-child(3) .k", "cpi-real"],
     ["#view-replay .page-head h1", "replay-header"],
-    ["#view-replay .metrics .metric:nth-child(1) .k", "wallet-portfolio"],
-    ["#view-replay .metrics .metric:nth-child(2) .k", "wallet-cash"],
-    ["#view-replay .metrics .metric:nth-child(3) .k", "wallet-btc"],
-    ["#view-replay .metrics .metric:nth-child(4) .k", "wallet-gold"],
+    ["#view-replay .replay-main .metrics .metric:nth-child(1) .k", "wallet-portfolio"],
+    ["#view-replay .replay-main .metrics .metric:nth-child(2) .k", "wallet-cash"],
+    ["#view-replay .replay-main .metrics .metric:nth-child(3) .k", "wallet-btc"],
+    ["#view-replay .replay-main .metrics .metric:nth-child(4) .k", "wallet-gold"],
     ["#view-replay .replay-main .card-head h3", "replay-base100"],
     ["#day-panel .card-head h2", "day-panel"],
     ["#view-archive .page-head h1", "archive-header"],
@@ -562,6 +567,18 @@
   }
 
   function dynamicDecorate() {
+    document.querySelectorAll("#view-learn .lesson #holding-periods #holding-periods-more [data-hp-tip]").forEach(function (el) {
+      var key = el.getAttribute("data-hp-tip");
+      var tip = STATIC_TIPS[key];
+      if (tip) attach(el, key, function () { return tip; }, tip.title);
+    });
+    // v1.3: daily agent advice badges carry their own one-sentence reason.
+    document.querySelectorAll("button.advice-tip[data-advice-reason]").forEach(function (btn) {
+      if (btn.__tipContent) return;
+      wire(btn, function () {
+        return { title: btn.getAttribute("data-advice-label") || "Agent advice", text: btn.getAttribute("data-advice-reason") || "" };
+      });
+    });
     // 7-day narrative buildup (rendered dynamically in Summary and Mini-Graph details).
     document.querySelectorAll(".buildup-title, .buildup-none").forEach(function (el) {
       attach(el, "day-buildup", function () { return STATIC_TIPS["day-buildup"]; }, STATIC_TIPS["day-buildup"].title);

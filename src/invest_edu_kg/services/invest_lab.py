@@ -8,6 +8,7 @@ news article, or ALFRED vintage can leak into an answer.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -16,6 +17,18 @@ from urllib.parse import urlparse
 import httpx
 
 from invest_edu_kg.config import Settings, load_macro_series
+from invest_edu_kg.services.direct_answer import (
+    DirectionReader,
+    build_details,
+    build_sources,
+    classify_probabilities,
+    decision_asset,
+    decision_summary,
+    information_summary,
+    is_decision_question,
+    is_single_sentence,
+    remove_disclaimers,
+)
 from invest_edu_kg.services.news_relevance import (
     TIER_ORDER,
     clean_llm_note,
@@ -89,6 +102,32 @@ def starts_with_boilerplate(text: str) -> bool:
     return any(head.startswith(p) for p in BOILERPLATE_OPENERS)
 
 
+def _parse_llm_json(text: str) -> dict[str, Any] | None:
+    """Parse the structured LLM answer, allowing an optional Markdown code fence."""
+    body = text.strip()
+    if body.startswith(CODE_FENCE) and body.endswith(CODE_FENCE) and len(body) >= 2 * len(CODE_FENCE):
+        body = body[len(CODE_FENCE):-len(CODE_FENCE)].strip()
+        if body.lower().startswith("json"):
+            body = body[4:].strip()
+    if not body.startswith("{"):
+        return None
+    try:
+        value = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    details = value.get("details")
+    if not isinstance(details, str) or not details.strip():
+        summary = value.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            return None
+        details = summary
+    result = dict(value)
+    result["details"] = details.strip()
+    return result
+
+
 def _parse_utc(ts: str) -> datetime:
     return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
@@ -127,6 +166,7 @@ class InvestLabService:
         self.repo = market_repo
         self.settings = settings
         self.categories_config = categories_config or {}
+        self.direction_reader = DirectionReader(settings, market_repo.db_path)
         try:
             self.macro_config = load_macro_series(settings.config_dir)
         except Exception:
@@ -561,6 +601,11 @@ class InvestLabService:
         movement_id: str | None = None,
         context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if is_decision_question(question):
+            chosen = decision_asset(question, asset_id)
+            if chosen != asset_id:
+                asset_id = chosen
+                movement_id = None
         ctx = self.build_ask_context(asset_id=asset_id, as_of=as_of_date, movement_id=movement_id)
         practice = None
         if context and isinstance(context.get("practice_portfolio"), dict):
@@ -579,13 +624,46 @@ class InvestLabService:
                 {"title": f"{m['name']} ({m['series_id']}), FRED", "url": m["url"], "publisher": "FRED"}
             )
 
+        is_decision = is_decision_question(question)
+        model = None
+        decision = None
+        if is_decision:
+            try:
+                model = self.direction_reader.get(asset_id, as_of_date)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Chat direction lookup failed: %s", type(exc).__name__)
+            if model:
+                probs = model["probabilities"]
+                decision = classify_probabilities(
+                    probs["logistic_l2"], probs["hist_gb_shallow"], model["margin"]
+                )
+            else:
+                decision = "Wait"
+            summary = decision_summary(ctx["asset_name"], model)
+        else:
+            summary = information_summary(question, ctx, practice, self.category_label)
+
         mode = "deterministic"
         answer = deterministic
+        llm_details = None
         if self.llm_available():
-            synthesized = self._llm_ask(question, ctx, deterministic, practice)
+            llm_ctx = {**ctx, "direct_answer": {"decision": decision, "summary": summary, "model": model}}
+            synthesized = self._llm_ask(question, llm_ctx, deterministic, practice)
             if synthesized:
-                answer = synthesized
                 mode = "llm_synthesis"
+                parsed = _parse_llm_json(synthesized)
+                if parsed is not None:
+                    llm_details = parsed["details"]
+                    answer = llm_details
+                    candidate = parsed.get("summary")
+                    if not is_decision and isinstance(candidate, str):
+                        candidate = " ".join(candidate.split())
+                        cleaned = remove_disclaimers(candidate)
+                        if cleaned == candidate and is_single_sentence(candidate) and not starts_with_boilerplate(candidate):
+                            summary = candidate
+                else:
+                    answer = synthesized
+                    llm_details = synthesized
 
         return {
             "status": "ok",
@@ -593,6 +671,12 @@ class InvestLabService:
             "answer": answer,
             "citations": citations,
             "notice": ASK_NOTICE,
+            "decision": decision,
+            "summary": summary,
+            "sources": build_sources(self.repo.db_path, ctx, model),
+            "details": build_details(deterministic, llm_details, ctx["asset_name"], model, is_decision),
+            "asset_id": asset_id,
+            "model_reading": model,
             "as_of_date": as_of_date,
             "anti_leakage": {
                 "cutoff_utc": ctx["cutoff_utc"],
@@ -632,13 +716,28 @@ class InvestLabService:
             "historical_frequency": ctx["history"],
             "practice_portfolio": practice,
         }
+        direct = ctx.get("direct_answer") or {}
+        model = direct.get("model")
+        if model:
+            evidence["direction_model"] = {
+                "origin_date": model["origin_date"],
+                "target": model["target"],
+                "probabilities": model["probabilities"],
+            }
+        evidence["decision"] = direct.get("decision")
+        evidence["reference_summary"] = direct.get("summary")
         system = (
             "You are a financial literacy tutor for beginners. Answer only from the JSON evidence provided, "
-            "which contains nothing after as_of_date. Rules: start directly with the factual price and context; "
-            "never open with a disclaimer or boilerplate such as 'This app is educational'; describe news and macro "
-            "links as timing and context, not proven cause; label any frequency as 'historical frequency, not a "
-            "guarantee'; give balanced perspectives for cautious, long-term, and higher-volatility-tolerant investors; "
-            "never tell the user to buy, sell, or hold; never predict prices; write plain English, 2-4 short paragraphs."
+            "which contains nothing after as_of_date. Write short, clear, direct, plain English. "
+            "Return only a JSON object with three keys: "
+            "'decision' must copy the decision provided in the evidence exactly (Buy, Sell, or Wait, "
+            "or null for informational questions); never invent or change it. "
+            "'summary' must be exactly one plain sentence explaining the answer with the key number(s); "
+            "when a decision is provided, use reference_summary. "
+            "'details' must be 2-4 short paragraphs with the supporting evidence and temporal context, "
+            "stating once that links between news, macro releases, and prices are temporal or contextual, never causal. "
+            "Do not repeat educational or speculative disclaimers or caveats; the chat panel shows one disclaimer "
+            "in its footer. Do not include a source list; sources with links are displayed separately."
         )
         user = (
             f"Question: {question}\n\nEvidence (nothing after {ctx['as_of_date']}):\n{json.dumps(evidence)}"
@@ -646,6 +745,19 @@ class InvestLabService:
         )
         text = self._llm_chat(system, user)
         if not text or len(text) < 20 or starts_with_boilerplate(text):
+            return None
+        parsed = _parse_llm_json(text)
+        if parsed is not None:
+            # Decode JSON before validating so escaped text cannot hide unknown references.
+            text_to_check = json.dumps(parsed, ensure_ascii=False)
+            valid_ids = {a["article_id"] for a in ctx["news"]}
+            if not set(ARTICLE_ID_RE.findall(text_to_check)).issubset(valid_ids):
+                return None
+            if any(d > ctx["as_of_date"] for d in ISO_DATE_RE.findall(text_to_check)):
+                return None
+            return json.dumps(parsed, ensure_ascii=False)
+        unfenced = text.strip()
+        if unfenced.startswith("{") or unfenced.startswith(CODE_FENCE):
             return None
         valid_ids = {a["article_id"] for a in ctx["news"]}
         if not set(ARTICLE_ID_RE.findall(text)).issubset(valid_ids):

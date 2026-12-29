@@ -11,6 +11,11 @@ from urllib.parse import urlparse
 import yaml
 
 
+# Chat decision thresholds around 0.5: both models >= 0.55 -> Buy;
+# both models <= 0.45 -> Sell; otherwise Wait.
+CHAT_DECISION_MARGIN = 0.05
+
+
 def _parse_bool_env(name: str, default: bool = False) -> bool:
     raw = os.environ.get(name)
     if raw is None:

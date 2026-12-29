@@ -68,7 +68,7 @@ Only public-domain US government series are used: `DFF` (Federal Funds Effective
 
 | Area | What it does |
 |---|---|
-| Start & Learn | Guided onboarding cards and a comparison of indexed `BTC` and `XAU` prices. |
+| Start & Learn | Guided onboarding cards and a comparison of indexed `BTC` and `XAU` prices, including rolling holding periods of 1 day, 7 days, 1 month and 1 year in Step 1. |
 | Paper Portfolio | Simulated wallet with a configurable initial balance, buy/sell trades, positions, and trade history. |
 | Why Did It Move? | Deterministic GraphRAG explanation of a selected price movement, with associated news, macro observations, and source citations. |
 | Data freshness | A strip at the top of the web UI shows how current the data is, with an "Update to today" button that asks for confirmation before fetching. |
@@ -224,6 +224,7 @@ The command is read-only and prints the result as JSON.
 | Endpoint | Behaviour |
 |---|---|
 | `GET /api/v1/walk-forward?asset=ALL` | Walk-forward benchmark for `ALL` (default), `XAU` or `BTC`. Any other asset returns HTTP 400 with code `INVALID_ASSET`. |
+| `GET /api/v1/learn/holding-periods` | Read-only rolling holding-period statistics for `BTC` and `XAU`, cached in memory until the daily price data changes. |
 
 Results are cached in memory per asset until a **confirmed** `POST /api/v1/refresh` (`{"confirm": true}`) succeeds, which clears the cache. A refresh without confirmation does not clear it.
 
@@ -233,9 +234,34 @@ curl "http://127.0.0.1:8000/api/v1/walk-forward?asset=ALL"
 
 ### Web UI
 
+**Market Replay** (UI v1.4) runs day by day from 1 December 2026 to the latest stored close of Bitcoin or Gold. Bitcoin trades every day; on days without a Gold close, such as weekends, Gold carries its previous close. At the latest available day, **Next Day** is disabled. Use **Update** next to it, or **Update to today** at the top, to fetch newer closes; the update runs only after confirmation and saves a backup first. Newly stored days then unlock one at a time, while saved replay progress and practice trades are preserved. Daily agent advice for the new closes is computed in the background, reusing earlier advice whose inputs have not changed. Each day's advice still trains only on 7-day outcomes that were already known on that day.
+
+**Year Archive** lists each month's big price moves: days when Gold moved 1.5% or more, or Bitcoin 5% or more. Agent advice badges are shown in Market Replay.
+
+In **Market Replay**, the Bitcoin and Gold cards show the selected day's closing price and its change, plus the quantity held in the practice portfolio and its value on that day. Gold quantities are in troy ounces (oz). The Day panel opens on **Summary** and also offers **Mini-Graph**; questions are asked through the floating chat button available on every tab (UI v1.2.2).
+
 The **Walk-Forward Lab** tab sits between **Year Archive** and **Architecture**. The tab order is Start & Learn, Market Replay, Year Archive, Walk-Forward Lab, Architecture. The tab shows the model comparison, the latest 7-day holdout, feature weights and the weekly folds.
 
 - **Accessible dynamic tooltips.** Small help buttons next to the live results open plain-language tooltips that interpret the current values: `ROC-AUC`, `Accuracy`, `Brier Score`, and `Brier Skill` against `naive_baseline`, plus the feature weights. Each tooltip explains what the metric means and how the shown value compares with the naive baseline. The tooltips work with mouse hover, keyboard focus, and touch or tap, and close with `Escape`.
+
+## Chat Answer Format
+
+The global floating chat uses POST /api/v1/ask.
+The response includes decision, summary, sources, and details, alongside the existing
+answer, citations, and notice fields.
+
+- For questions about Gold or Bitcoin direction or what to do, decision uses
+  Walk-Forward Lab direction_up_7d features for the latest close on or before the selected day.
+  Both models are trained only on samples whose 7-day labels were known by that close,
+  including in historical Replay. The result is cached per asset and close date,
+  and the floating chat shows the origin date.
+  CHAT_DECISION_MARGIN in src/invest_edu_kg/config.py is **0.05**:
+  Buy when both logistic_l2 and hist_gb_shallow are at least 0.55,
+  Sell when both are at most 0.45, and Wait otherwise.
+  Informational questions return a null decision.
+- summary is one sentence. sources lists dated links to the news and data used.
+  details contains the expanded answer shown by **Show more**.
+- The floating chat shows one disclaimer in its footer.
 
 ## Setup
 
@@ -428,7 +454,11 @@ curl -X POST http://127.0.0.1:8000/api/v1/refresh -H "Content-Type: application/
 
 ### Web UI
 
-A freshness strip at the top of the web UI shows the latest data date, the KG schema version, and how many days behind the prices are. The **"Update to today"** button opens an inline prompt that explains what will be fetched. Nothing is downloaded until you press **"Confirm update"**; the UI then sends `POST /api/v1/refresh` with `{"confirm": true}`. **Cancel** closes the prompt without fetching. If no FRED API key is configured, the result message says that the macro series were skipped.
+**Freshness strip (UI v1.4.1).** The strip at the top of the web UI shows the latest data date, the KG schema version, and whether every completed daily market close is stored. The API reports this in `price_close_status`. Bitcoin's daily close is at 00:00 UTC at the end of each day; Gold closes at about 17:00 New York time (usually 23:00 in Amsterdam) on weekdays only. When no completed close is missing, the strip says "Up to date — next close at HH:MM CET" (Amsterdam time, or CEST in summer). It reports days behind only for completed closes that are missing; other existing freshness fields keep their calendar-day counts. The **"Update to today"** button opens an inline prompt that explains what will be fetched. Nothing is downloaded until you press **"Confirm update"**; the UI then sends `POST /api/v1/refresh` with `{"confirm": true}`. **Cancel** closes the prompt without fetching. If no FRED API key is configured, the result message says that the macro series were skipped.
+
+**Replay controls and holding periods (UI v1.4.2).** On desktop and mobile, Market Replay shows **Next Day** and **Update** side by side, with a short note explaining each button. Before the latest stored day, Next Day is the primary button and Update is disabled. On the latest stored day, Update becomes the primary button only when the freshness status reports a completed close that is missing; if everything is up to date, both buttons are disabled and the note lists the closing times in Amsterdam time. Update opens the same confirmation prompt as the freshness strip, and the replay position and practice trades are kept after updating. In Start & Learn, **Hold longer or shorter?** appears only in Step 1, as a small table showing how often Bitcoin and Gold ended with a gain after 1 day, 1 month and 1 year; **Show more** opens the remaining details.
+
+**English advice labels (UI v1.4.3).** Daily agent advice and direct chat answers use **Buy**, **Sell**, and **Wait**. Cached advice from earlier versions is read and shown with these English labels.
 
 ## Local MCP Server for AI Agents
 

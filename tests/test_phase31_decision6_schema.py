@@ -22,8 +22,8 @@ KG_JSON = ROOT / "data" / "graph" / "kg.json"
 NEO4J_DIR = ROOT / "data" / "exports" / "neo4j"
 REAL_DB = ROOT / "data" / "sqlite" / "invest_edu.db"
 
-EXPECTED_NODES = {"Asset": 2, "PriceMovement": 230, "NewsArticle": 2671, "MacroObservation": 2726, "Source": 2678}
-EXPECTED_EDGES = {"OF_ASSET": 230, "ASSOCIATED_WITH": 6171, "CITED_IN": 5398}
+EXPECTED_NODES = {"Asset": 2, "PriceMovement": 230, "NewsArticle": 3476, "MacroObservation": 2726, "Source": 3483}
+EXPECTED_EDGES = {"OF_ASSET": 230, "ASSOCIATED_WITH": 6810, "CITED_IN": 6203}
 NEWS_FIELDS = {"id", "label", "title", "primary_category", "categories", "published_at_utc", "url", "language"}
 
 needs_kg = pytest.mark.skipif(not KG_JSON.exists(), reason="data/graph/kg.json not present")
@@ -110,9 +110,9 @@ def test_kg_json_schema_version_and_counts() -> None:
     nodes, links = d["nodes"], d["links"]
     assert len({n["id"] for n in nodes}) == len(nodes), "duplicate node ids"
     assert dict(Counter(n["label"] for n in nodes)) == EXPECTED_NODES
-    assert len(nodes) == sum(EXPECTED_NODES.values()) == 8307
+    assert len(nodes) == sum(EXPECTED_NODES.values()) == 9917
     assert dict(Counter(e["type"] for e in links)) == EXPECTED_EDGES
-    assert len(links) == sum(EXPECTED_EDGES.values()) == 11799
+    assert len(links) == sum(EXPECTED_EDGES.values()) == 13243
 
 
 @needs_kg

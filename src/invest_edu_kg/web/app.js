@@ -89,7 +89,7 @@
   /* ---------- Optional future endpoints (progressive enhancement) ----------
      Capabilities are read once from /openapi.json (always 200), so optional endpoints are
      only called when the backend actually exposes them: no 404 requests, no console errors. */
-  const OPTIONAL = { ask: "/api/v1/ask", scenarios: "/api/v1/news/scenarios", macro: null };
+  const OPTIONAL = { scenarios: "/api/v1/news/scenarios", macro: null };
   let capsPromise = null;
   function capabilities() {
     if (!capsPromise) {
@@ -97,13 +97,12 @@
         const paths = (spec && spec.paths) || {};
         const macroPath = Object.keys(paths).find((p) => /^\/api\/v1\/macro(\/|$)/.test(p) && paths[p].get);
         return {
-          ask: !!(paths[OPTIONAL.ask] && paths[OPTIONAL.ask].post),
           scenarios: !!(paths[OPTIONAL.scenarios] && paths[OPTIONAL.scenarios].post),
           macro: macroPath || null,
           freshness: !!(paths["/api/v1/freshness"] && paths["/api/v1/freshness"].get),
           refresh: !!(paths["/api/v1/refresh"] && paths["/api/v1/refresh"].post),
         };
-      }).catch(() => ({ ask: false, scenarios: false, macro: null, freshness: false, refresh: false }));
+      }).catch(() => ({ scenarios: false, macro: null, freshness: false, refresh: false }));
     }
     return capsPromise;
   }
@@ -296,14 +295,42 @@
   /* ---------- Market data (live) ---------- */
   const M = {
     ready: false,
-    days: [],                 // replay days (YYYY-MM-DD), 1..24 Dec 2026 by default
+    days: [],                 // replay days (YYYY-MM-DD), from REPLAY_START to the latest stored close
     prices: { BTC: {}, XAU: {} },   // date -> close
     dates: { BTC: [], XAU: [] },    // sorted dates per asset
     movements: { BTC: [], XAU: [] },
     wallet: null,
     trades: [],
   };
-  const REPLAY_START = "2026-12-01", REPLAY_END = "2026-12-24";
+  const REPLAY_START = "2026-12-01";
+  // Same absolute daily-move thresholds as config/pipeline.yaml.
+  const MOVE_THRESHOLDS = { XAU: 1.5, BTC: 5 };
+
+  function buildReplayDays() {
+    const latest = ["BTC", "XAU"].map((a) => M.dates[a][M.dates[a].length - 1]).filter(Boolean).sort();
+    const end = latest[latest.length - 1];
+    const days = [];
+    if (end) {
+      for (let d = new Date(REPLAY_START + "T00:00:00Z"); d.toISOString().slice(0, 10) <= end; d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
+    }
+    return days.length ? days : [REPLAY_START];
+  }
+
+  function replayDayLabel(iso) {
+    const crossYear = M.days.length > 1 && M.days[0].slice(0, 4) !== M.days[M.days.length - 1].slice(0, 4);
+    const [y, m, d] = String(iso).slice(0, 10).split("-");
+    return Number(d) + " " + MONTHS[Number(m) - 1] + (crossYear ? " '" + y.slice(2) : "");
+  }
+
+  function replayChartTicks(width) {
+    const n = M.days.length;
+    if (n <= 1) return [0];
+    const crossYear = M.days[0].slice(0, 4) !== M.days[n - 1].slice(0, 4);
+    const count = width && width < 480 ? (crossYear ? 3 : 4) : 4;
+    const ticks = [];
+    for (let k = 0; k < count; k++) ticks.push(Math.round(k * (n - 1) / (count - 1)));
+    return Array.from(new Set(ticks));
+  }
 
   function indexPrices(asset, rows) {
     const map = {};
@@ -324,11 +351,7 @@
     indexPrices("XAU", xau.prices);
     M.movements.BTC = (mb.movements || []).slice().sort((a, b) => a.window_end_utc.localeCompare(b.window_end_utc));
     M.movements.XAU = (mx.movements || []).slice().sort((a, b) => a.window_end_utc.localeCompare(b.window_end_utc));
-    const last = M.dates.BTC[M.dates.BTC.length - 1] || REPLAY_END;
-    const end = last < REPLAY_END ? last : REPLAY_END;
-    const days = [];
-    for (let d = new Date(REPLAY_START + "T00:00:00Z"); d.toISOString().slice(0, 10) <= end; d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
-    M.days = days.length ? days : [REPLAY_START];
+    M.days = buildReplayDays();
     M.ready = true;
   }
 
@@ -385,14 +408,134 @@
     for (let i = 0; i < M.days.length; i++) out.push(i <= upto ? 100 * valueAt(i).total / initial : null);
     return out;
   }
+  /* ---------- End of available replay data ---------- */
+  function zonedParts(instant, timeZone) {
+    const parts = {};
+    new Intl.DateTimeFormat("en-US", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+    }).formatToParts(instant).forEach((part) => { if (part.type !== "literal") parts[part.type] = Number(part.value); });
+    return parts;
+  }
+  // 17:00 in New York on a given calendar date, accounting for daylight saving time.
+  function goldCloseInstant(y, m, d) {
+    const target = Date.UTC(y, m - 1, d, 17, 0, 0);
+    let t = target;
+    for (let i = 0; i < 2; i++) {
+      const p = zonedParts(new Date(t), "America/New_York");
+      const shown = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+      t += target - shown;
+    }
+    return new Date(t);
+  }
+  function goldSessions(now) {
+    const ny = zonedParts(now, "America/New_York");
+    let previous = null, next = null, previousDay = null;
+    for (let offset = -10; offset <= 10; offset++) {
+      const day = new Date(Date.UTC(ny.year, ny.month - 1, ny.day + offset));
+      const wd = day.getUTCDay();
+      if (wd === 0 || wd === 6) continue;
+      const close = goldCloseInstant(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate());
+      if (close <= now) { previous = close; previousDay = day.toISOString().slice(0, 10); }
+      else if (!next) next = close;
+    }
+    return { previous, previousDay, next };
+  }
+  function replayClosingText(now = new Date()) {
+    const fmt = (instant) => {
+      const parts = {};
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Europe/Amsterdam", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+      }).formatToParts(instant).forEach((part) => { parts[part.type] = part.value; });
+      const utcHour = instant.getUTCHours() * 60 + instant.getUTCMinutes();
+      const diff = ((Number(parts.hour) * 60 + Number(parts.minute) - utcHour) + 1440) % 1440;
+      return parts.hour + ":" + parts.minute + (diff === 120 ? " CEST" : " CET");
+    };
+    const btc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+    const gold = goldSessions(now).next;
+    return "Markets close at " + fmt(gold) + " (gold, weekdays) and " + fmt(btc) + " (Bitcoin); come back after the next close.";
+  }
+  // Use the same completed-close status as the freshness strip; news and macro dates do not count.
+  function replayUpdateStatus() {
+    const f = F.data;
+    if (!f) return null;
+    const closes = f.price_close_status && typeof f.price_close_status === "object" ? f.price_close_status : null;
+    const stale = closes ? closes.is_stale === true : f.is_stale === true;
+    const newerStored = ["BTC", "XAU"].some((a) => {
+      const loaded = M.dates[a][M.dates[a].length - 1] || null;
+      const price = f.prices && f.prices[a];
+      const stored = price && price.latest_date ? String(price.latest_date).slice(0, 10) : null;
+      return !!(stored && (!loaded || stored > loaded));
+    });
+    return stale || newerStored;
+  }
+  function setReplayControl(b, enabled, note) {
+    b.disabled = !enabled;
+    b.setAttribute("aria-disabled", enabled ? "false" : "true");
+    b.classList.toggle("btn-primary", enabled);
+    b.classList.toggle("btn-secondary", !enabled);
+    b.title = note;
+  }
+  function setReplayNote(selector, text) {
+    $$(selector).forEach((el) => { if (el.textContent !== text) el.textContent = text; });
+  }
+  function renderReplayEnd() {
+    if (!M.ready) return;
+    const atEnd = R.day >= M.days.length - 1;
+    const behind = replayUpdateStatus();
+    let nextNote = "Next Day: move to the next stored trading day.";
+    let updateNote = "Update: available on the latest stored day when a newer close is ready.";
+    let closeNote = "";
+    let canUpdate = false;
+    if (atEnd) {
+      nextNote = "Next Day: you are on the latest stored day, so there is no next day yet.";
+      if (behind === true) {
+        canUpdate = !!F.canRefresh && !F.busy;
+        if (F.busy) updateNote = "Update: fetching new data; wait for the update to finish.";
+        else if (!F.canRefresh) updateNote = "Update: data updates are not available in this view.";
+        else updateNote = "Update: fetch closes that are already available.";
+      } else if (behind === false) {
+        updateNote = F.busy ? "Update: fetching new data; wait for the update to finish." : "Update: no completed market close is missing.";
+        closeNote = "Up to date. " + replayClosingText();
+      } else {
+        updateNote = F.checkFailed
+          ? "Update: could not check for newer closes; reload the page to try again."
+          : "Update: checking whether newer closes are available.";
+      }
+    }
+    $$(".js-next").forEach((b) => setReplayControl(b, !atEnd, nextNote));
+    $$(".js-replay-update").forEach((b) => setReplayControl(b, canUpdate, updateNote));
+    setReplayNote(".js-next-note", nextNote);
+    setReplayNote(".js-update-note", updateNote);
+    $$(".js-close-note").forEach((el) => {
+      if (el.textContent !== closeNote) el.textContent = closeNote;
+      el.hidden = !closeNote;
+    });
+    requestAnimationFrame(updateBarHeight);
+  }
+
+  $$(".js-replay-update").forEach((b) => b.addEventListener("click", () => {
+    if (b.disabled || F.busy || !F.canRefresh || R.day < M.days.length - 1) return;
+    // Reuse the freshness strip's confirmation; nothing is fetched until the user confirms.
+    const strip = $("#freshness-strip");
+    const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    strip.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+    F.returnButton = b;
+    F.openingFromReplay = true;
+    if ($("#freshness-confirm").hidden) $("#freshness-btn").click();
+    else $("#freshness-yes").focus({ preventScroll: true });
+  }));
+
   function drawReplayChart() {
     if (!M.ready || !$("#replay-chart")) return;
+    const caption = $("#replay-chart-caption");
+    if (caption) caption.textContent = "Base 100 = " + fmtDay(M.days[0]) + " close. Showing " + fmtDay(M.days[0]) + " to " + fmtDay(M.days[M.days.length - 1]) + ". Dashed line = current replay day.";
     const ps = portfolioSeries(R.day), bs = idxSeries("BTC", R.day), xs = idxSeries("XAU", R.day);
     lineChart($("#replay-chart"), [
       { values: ps, color: cssVar("--line-portfolio"), width: 2.8, endLabel: true },
       { values: bs, color: cssVar("--line-btc"), width: 2 },
       { values: xs, color: cssVar("--line-xau"), width: 2 },
-    ], { xLabels: M.days.map(fmtShort), xTicks: [0, Math.floor(M.days.length / 3), Math.floor((2 * M.days.length) / 3), M.days.length - 1], refLine: 100, markers: [{ i: R.day }], yFmt: (v) => v.toFixed(0), label: "Base-100 chart of the paper portfolio compared with Bitcoin and Gold during the December 2026 replay" });
+    ], { xLabels: M.days.map(replayDayLabel), xTicks: replayChartTicks($("#replay-chart").clientWidth), refLine: 100, markers: [{ i: R.day }], yFmt: (v) => v.toFixed(0), label: "Base-100 chart of the paper portfolio compared with Bitcoin and Gold from " + fmtDay(M.days[0]) + " to " + fmtDay(M.days[M.days.length - 1]) });
     $("#legend-port").textContent = ps[R.day] != null ? ps[R.day].toFixed(1) : "";
     $("#legend-btc").textContent = bs[R.day] != null ? bs[R.day].toFixed(1) : "";
     $("#legend-xau").textContent = xs[R.day] != null ? xs[R.day].toFixed(1) : "";
@@ -406,7 +549,7 @@
     if (R.day < R.maxDay) return { t: "Reviewing an earlier day", p: `Trades are placed on your latest replay day (${fmtShort(M.days[R.maxDay])}). Use Next Day to return there.` };
     if (R.side === "sell" && v.qty[a] <= 0) return { t: `No ${NAMES[a]} to sell`, p: `You don't hold any ${NAMES[a]} on this day. Switch to Buy, or pick the asset you own.` };
     if (!v.trades.length) return { t: "Start small", p: `All ${usd0(v.initial)} of your practice money is in cash. Try a small amount, such as 10% (${usd0(v.initial * 0.1)}), and watch how prices move.` };
-    if (Math.abs(chg) >= (a === "BTC" ? 5 : 1.5)) return { t: `Big move: ${NAMES[a]} ${pct(chg)}`, p: "Large one-day moves feel urgent. Open the Day panel to see the context. One day rarely tells the whole story." };
+    if (Math.abs(chg) >= MOVE_THRESHOLDS[a]) return { t: `Big move: ${NAMES[a]} ${pct(chg)}`, p: "Large one-day moves feel urgent. Open the Day panel to see the context. One day rarely tells the whole story." };
     if (investedPct > 80) return { t: "Mostly invested", p: `${investedPct.toFixed(0)}% of your practice money is in assets. A cash buffer lets you practise reacting to dips without selling.` };
     if (v.qty.BTC > 0 && v.qty.XAU > 0) return { t: "Two assets", p: "You hold Bitcoin and Gold. Watch on the chart whether they move together or differently: that is diversification." };
     return { t: "Note your reason", p: "Before you confirm, think about why you are making this trade. Reviewing your reasons later is a great way to learn." };
@@ -436,6 +579,11 @@
     ["BTC", "XAU"].forEach((a) => {
       const px = priceOn(a, R.day), pp = px ? prevClose(a, px.date) : null;
       const el = $(`#px-${a.toLowerCase()}`);
+      const qty = v.qty[a];
+      const unit = a === "XAU" ? "oz" : "BTC";
+      $("#hold-" + a.toLowerCase()).textContent = qty > 0
+        ? "You hold " + qty.toFixed(6) + " " + unit + " = " + (px ? usd(qty * px.price) : "\u2013")
+        : "You hold 0 " + unit;
       if (!px) { el.textContent = "\u2013"; return; }
       const chg = pp ? (px.price / pp.price - 1) * 100 : 0;
       el.innerHTML = `${usd(px.price, a === "BTC" ? 0 : 2)} <span class="${chg > 0 ? "pos" : chg < 0 ? "neg" : "muted"}">${pp ? pct(chg) : ""}</span>${px.carried ? ' <span class="caption">(last close ' + esc(fmtShort(px.date)) + ")</span>" : ""}`;
@@ -449,13 +597,15 @@
       b.textContent = `Confirm ${R.side === "buy" ? "Buy" : "Sell"}${b.classList.contains("short") ? "" : " " + usd0(R.amount) + " " + R.asset}`;
       b.disabled = locked || R.busy;
     });
-    $$(".js-next").forEach((b) => { b.disabled = R.day >= M.days.length - 1; b.innerHTML = R.day >= M.days.length - 1 ? "Last day" : "Next Day \u2192"; });
+    $$(".js-next").forEach((b) => { b.innerHTML = "Next Day \u2192"; });
+    renderReplayEnd();
     $$(".js-prev").forEach((b) => { b.disabled = R.day <= 0; });
     renderLearningCoach();
     renderHoldings(v);
     renderTrades(v);
     drawReplayChart();
     renderDayPanel();
+    renderReplayAdvice();
     requestAnimationFrame(updateBarHeight);
   }
   function updateBarHeight() {
@@ -526,7 +676,7 @@
     showPanelLoading();
   }
   function prevDay() { if (R.day > 0) { R.day--; saveDay(); setStatus("", ""); selectedNode = null; renderReplay(); } }
-  $$("[data-asset]").forEach((b) => b.addEventListener("click", () => { R.asset = b.dataset.asset; R.panelAsset = R.asset; selectedNode = null; askHistory = []; setStatus("", ""); renderReplay(); }));
+  $$("[data-asset]").forEach((b) => b.addEventListener("click", () => { R.asset = b.dataset.asset; R.panelAsset = R.asset; selectedNode = null; setStatus("", ""); renderReplay(); }));
   $$("[data-side]").forEach((b) => b.addEventListener("click", () => { R.side = b.dataset.side; setStatus("", ""); renderReplay(); }));
   $$("[data-amount]").forEach((b) => b.addEventListener("click", () => { R.amount = Number(b.dataset.amount); renderReplay(); }));
   $$(".js-amount").forEach((i) => i.addEventListener("input", () => {
@@ -555,8 +705,7 @@
     try {
       await api("/api/v1/wallet/reset", { method: "POST", body: JSON.stringify({ initial_balance: bal }) });
       await refreshWallet();
-      R.day = 0; R.maxDay = 0; saveDay();
-      askHistory = [];
+      R.day = 0; R.maxDay = 0; R.panel = "summary"; saveDay();
       $("#reset-confirm").hidden = true;
       setStatus(`Replay restarted on 1 December with ${usd0(bal)} of practice money.`, "ok");
       renderReplay();
@@ -650,7 +799,7 @@
   const macroVal = (x) => `${Number(x.value).toLocaleString("en-US", { maximumFractionDigits: 2 })}${x.unit === "percent" ? "%" : ""}`;
 
   $$("[data-panel]").forEach((b) => b.addEventListener("click", () => { R.panel = b.dataset.panel; renderDayPanel(); }));
-  $$("[data-panelasset]").forEach((b) => b.addEventListener("click", () => { R.panelAsset = b.dataset.panelasset; selectedNode = null; askHistory = []; scenarioKey = null; renderDayPanel(); }));
+  $$("[data-panelasset]").forEach((b) => b.addEventListener("click", () => { R.panelAsset = b.dataset.panelasset; selectedNode = null; scenarioKey = null; renderDayPanel(); }));
 
   function showPanelLoading() {
     const body = $("#panel-summary");
@@ -669,11 +818,11 @@
   async function renderDayPanel() {
     if (!M.ready) return;
     const token = ++panelToken;
+    if (R.panel !== "summary" && R.panel !== "graph") R.panel = "summary";
     $$("[data-panel]").forEach((b) => b.setAttribute("aria-selected", b.dataset.panel === R.panel ? "true" : "false"));
     $$("[data-panelasset]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.panelasset === R.panelAsset ? "true" : "false"));
     $$(".panel-body").forEach((p) => { p.hidden = p.id !== "panel-" + R.panel; });
     $("#panel-date").textContent = fmtDay(M.days[R.day]);
-    renderAsk();
     renderScenarioSlot();
     const ids = new Set();
     movementsOn(R.day).forEach((m) => ids.add(m.movement_id));
@@ -704,8 +853,8 @@
   async function renderSummary(token) {
     const a = R.panelAsset, dayIdx = R.day, px = priceOn(a, dayIdx), chg = dayChange(a, dayIdx);
     const todays = movementsOn(dayIdx);
-    let html = `<div class="metrics" style="grid-template-columns:repeat(2,minmax(0,1fr))"><div class="metric"><div class="k">${NAMES[a]} close</div><div class="v">${px ? usd(px.price) : "\u2013"}</div><div class="s ${chg > 0 ? "pos" : chg < 0 ? "neg" : ""}">${pct(chg, 2)} vs previous close</div></div><div class="metric"><div class="k">Notable moves today</div><div class="v">${todays.length}</div><div class="s">Gold \u2265 1.5% \u00b7 Bitcoin \u2265 5%</div></div></div>`;
-    if (px && px.carried) html += `<p class="caption" style="margin-top:8px">Gold markets were closed on ${fmtDay(M.days[dayIdx])}; showing the last close from ${fmtDay(px.date)}.</p>`;
+    let html = `<div class="metrics" style="grid-template-columns:repeat(2,minmax(0,1fr))"><div class="metric"><div class="k">${NAMES[a]} close</div><div class="v">${px ? usd(px.price) : "\u2013"}</div><div class="s ${chg > 0 ? "pos" : chg < 0 ? "neg" : ""}">${pct(chg, 2)} vs previous close</div></div><div class="metric"><div class="k">Notable moves today</div><div class="v">${todays.length}</div><div class="s">Gold \u2265 ${MOVE_THRESHOLDS.XAU}% \u00b7 Bitcoin \u2265 ${MOVE_THRESHOLDS.BTC}%</div></div></div>`;
+    if (px && px.carried) html += `<p class="caption" style="margin-top:8px">${a === "XAU" ? "Gold" : "Bitcoin"} has no close recorded on ${fmtDay(M.days[dayIdx])}; showing the last close from ${fmtDay(px.date)}.</p>`;
     if (dayIdx === 0) html += `<div class="empty" style="margin-top:12px">Welcome to Day 1. Place a practice trade or press <strong>Next Day</strong>. Each new day opens this panel with that day's summary, a mini knowledge graph, and answers to your questions.</div>`;
     else if (!todays.length) html += `<div class="empty" style="margin-top:12px">No notable move on ${fmtDay(M.days[dayIdx])}. Prices moved less than the thresholds, so there is no linked news context for today.</div>`;
     for (const m of todays) {
@@ -723,7 +872,7 @@
   async function renderKG(token) {
     const m = kgForDay(); const box = $("#kg-box");
     if (!box) return;
-    if (!m) { if ($("#kg-legend")) { $("#kg-legend").hidden = true; } box.innerHTML = `<div class="empty">No notable ${NAMES[R.panelAsset]} move yet in this replay. Press Next Day to continue.</div>`; $("#kg-detail").innerHTML = ""; $("#kg-caption").textContent = ""; return; }
+    if (!m) { if ($("#kg-legend")) { $("#kg-legend").hidden = true; } box.innerHTML = `<div class="empty">No notable ${NAMES[R.panelAsset]} move yet in this replay. ${R.day >= M.days.length - 1 ? "New days will open after the next market close." : "Press Next Day to continue."}</div>`; $("#kg-detail").innerHTML = ""; $("#kg-caption").textContent = ""; return; }
     const ex = await explainMovement(m.movement_id);
     if (token !== undefined && token !== panelToken) return;
     if (R.panel === "graph" || true) drawKG(m, ex);
@@ -799,7 +948,7 @@
     if (!nd) return;
     let h = "", p = "", u = null;
     if (nd.id === "asset") { h = `${NAMES[m.asset_id]} (${m.asset_id})`; p = `${NAMES[m.asset_id]} is one of the two assets in this lab. Its daily closing price in US dollars is stored for the last 12 months.`; }
-    else if (nd.id === "move") { h = `Notable move \u00b7 ${fmtDay(mDate(m))}`; p = `${NAMES[m.asset_id]} changed ${pct(m.return_pct, 2)} on ${fmtDay(mDate(m))}, from ${usd(m.start_price)} to ${usd(m.end_price)}. The lab flags Gold moves of 1.5% or more and Bitcoin moves of 5% or more.`; }
+    else if (nd.id === "move") { h = `Notable move \u00b7 ${fmtDay(mDate(m))}`; p = `${NAMES[m.asset_id]} changed ${pct(m.return_pct, 2)} on ${fmtDay(mDate(m))}, from ${usd(m.start_price)} to ${usd(m.end_price)}. The lab flags Gold moves of ${MOVE_THRESHOLDS.XAU}% or more and Bitcoin moves of ${MOVE_THRESHOLDS.BTC}% or more.`; }
     else if (nd.kind === "news") { u = safeHttpUrl(nd.data.url); h = "News article"; p = `\u201c${nd.data.title}\u201d was published by ${nd.data.publisher || "a trusted source"} at ${fmtUtc(nd.data.published)}, before this close. It shows what people could read that day; it does not prove why the price moved. `; }
     else { u = safeHttpUrl(nd.data.url); h = `Macro release \u00b7 ${nd.data.series}`; p = `${nd.data.name}: ${nd.data.value} ${nd.data.unit} (data for ${nd.data.obs}), released ${fmtDay(String(nd.data.released).slice(0, 10))}. Macro figures describe the wider economy, such as interest rates, inflation, or the US dollar. `; }
     const rel = nd.kind === "news" ? relevanceBlock(nd.data) : "";
@@ -810,135 +959,11 @@
   $("#kg-detail").innerHTML = `<h4>${esc(h)}${winBadge ? " " + winBadge : ""}</h4><div>${esc(p)}${u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">Open source \u2197</a>` : ""}</div>${rel}`;
   }
 
-  /* ---------- Ask: deterministic 3-part answer + optional LLM hook ---------- */
-  const SUGGEST = ["Should I buy or sell?", "What happened today?", "Why do prices move so much?"];
-  let askHistory = [];
-  function freqAt(asset, dayIdx) {
-    // 5-observation forward outcome frequencies using only stored closes up to the replay day (no look-ahead).
-    const cutoff = M.days[dayIdx];
-    const dates = M.dates[asset].filter((d) => d <= cutoff);
-    const v = dates.map((d) => M.prices[asset][d]); const n = v.length;
-    const fwd = [], dec = [], ris = [];
-    for (let i = 0; i < n - 5; i++) {
-      const f = v[i + 5] / v[i] - 1; fwd.push(f);
-      if (i >= 5) (v[i] < v[i - 5] ? dec : ris).push(f);
-    }
-    const s = (xs) => ({ n: xs.length, up: xs.filter((x) => x > 0).length });
-    let back = 0;
-    const cur = priceOn(asset, dayIdx);
-    if (cur) { const i = M.dates[asset].indexOf(cur.date); back = Math.min(5, i, dayIdx === 0 ? 0 : 5); }
-    if (dayIdx === 0) back = 0;
-    let recent = 0;
-    if (cur && back > 0) {
-      // 5 calendar days back within the replay, measured on stored closes
-      const target = new Date(M.days[dayIdx] + "T00:00:00Z"); target.setUTCDate(target.getUTCDate() - 5);
-      const base = closeOnOrBefore(asset, target.toISOString().slice(0, 10));
-      recent = base ? (cur.price / base.price - 1) * 100 : 0;
-    }
-    let trendDown = null;
-    if (cur) { const i = M.dates[asset].indexOf(cur.date); if (i >= 5) trendDown = cur.price < M.prices[asset][M.dates[asset][i - 5]]; }
-    return { all: s(fwd), dec: s(dec), ris: s(ris), from: dates[0], to: dates[dates.length - 1], back, recent, trendDown };
-  }
-  function freqBar(label, f) { const up = f.n ? (f.up / f.n) * 100 : 0; return `<div class="freq-row"><span>${esc(label)}</span><span class="freq-track" aria-hidden="true"><i style="width:${up.toFixed(1)}%"></i></span><span class="num">${f.up} of ${f.n} up</span></div>`; }
-  function answerBuySell(a) {
-    const f = freqAt(a, R.day);
-    const dir = f.recent >= 0 ? "risen" : "fallen";
-    const cond = f.trendDown === null ? f.all : (f.trendDown ? f.dec : f.ris);
-    const condLabel = f.trendDown === null ? "All windows" : (f.trendDown ? "After a 5-day fall" : "After a 5-day rise");
-    const share = cond.n ? Math.round((cond.up / cond.n) * 100) : 0;
-    const unit = a === "BTC" ? "days" : "trading days";
-    const held = portfolioAt(R.day).qty[a] > 0;
-    return `<strong>Should I buy or sell ${NAMES[a]}?</strong> Here is what the stored data shows.
-  <ol>
-    <li><strong class="lbl">1 \u00b7 Recent price change</strong>${f.back ? `${NAMES[a]} has ${dir} ${Math.abs(f.recent).toFixed(1)}% over the last 5 days, to ${usd(priceOn(a, R.day).price)} on ${fmtDay(M.days[R.day])}.` : `This is the first replay day. ${NAMES[a]} closed at ${usd(priceOn(a, R.day).price)}.`} ${held ? `You hold ${usd(portfolioAt(R.day).qty[a] * priceOn(a, R.day).price)} of ${NAMES[a]} in your practice portfolio.` : `You don't hold ${NAMES[a]} in your practice portfolio right now.`}</li>
-    <li><strong class="lbl">2 \u00b7 What happened next in the past <span class="badge warn">historical frequency, not a guarantee</span></strong>
-      Using stored closes from ${fmtDay(f.from)} to ${fmtDay(f.to)}, the price 5 ${unit} later was:
-      <div class="freq-bars">${freqBar("All windows", f.all)}${condLabel !== "All windows" ? freqBar(condLabel, cond) : ""}</div>
-      ${condLabel === "All windows" ? "Overall" : condLabel}: higher in ${cond.up} of ${cond.n} cases (${share}%), lower in ${cond.n - cond.up}. These counts describe the past only. They do not predict what happens next.</li>
-    <li><strong class="lbl">3 \u00b7 How different investors tend to react</strong>
-      <em>Long-term, regular investors</em> often keep buying small fixed amounts on a schedule (dollar-cost averaging). Their plan runs over years, so one day's move matters less.<br>
-      <em>Cautious investors</em> often wait after sharp moves, keep a cash buffer, and avoid investing everything at once, because big swings are hard to sit through.<br>
-      <em>Short-term traders</em> try to act on quick moves, which raises costs and the risk of buying high or selling low out of excitement or fear.
-      <div class="caption" style="margin-top:6px">Which approach fits depends on personal goals, time horizon and comfort with risk. Try them here with practice money.</div></li>
-  </ol>
-  <div class="source"><span>Sources: ${a === "BTC" ? "CoinGecko" : "Yahoo Finance GC=F"} daily closes in the lab database \u00b7 computed up to ${fmtDay(M.days[R.day])}</span></div>`;
-  }
-  async function answerToday(a) {
-    const chg = dayChange(a, R.day); const m = movementsOn(R.day, a)[0];
-    const px = priceOn(a, R.day);
-    let s = `<strong>What happened to ${NAMES[a]} on ${fmtDay(M.days[R.day])}?</strong><p style="margin-top:6px">${NAMES[a]} closed at ${px ? usd(px.price) : "\u2013"}, ${pct(chg, 2)} compared with the previous close.</p>`;
-    if (m) {
-      const ex = await explainMovement(m.movement_id);
-      s += `<p style="margin-top:6px">This was a notable move. ${ex.news.length ? `${ex.news.length} trusted-source article${ex.news.length > 1 ? "s were" : " was"} published in the 24 hours before the close: ` + ex.news.map((n) => `\u201c${esc(n.title)}\u201d (${esc(n.publisher)})`).join("; ") + "." : "No trusted-source news was recorded in the 24 hours before this close."} ${ex.macros.length} macro release${ex.macros.length === 1 ? "" : "s"} came out in that window.</p><p class="caption" style="margin-top:6px">Timing shows context, not proof of cause.</p>`;
-    } else s += `<p style="margin-top:6px">The move stayed below the notable-move threshold (${a === "BTC" ? "5%" : "1.5%"}), so no news context is linked for this day.</p>`;
-    return s;
-  }
-  function answerVolatility(a) {
-    const ds = M.dates[a].filter((d) => d <= M.days[R.day]);
-    let big = 0; const thr = a === "BTC" ? 5 : 1.5;
-    for (let i = 1; i < ds.length; i++) if (Math.abs(M.prices[a][ds[i]] / M.prices[a][ds[i - 1]] - 1) * 100 >= thr) big++;
-    return `<strong>Why do prices move so much?</strong><p style="margin-top:6px">Prices change whenever buyers and sellers change their view of an asset, for example after news, interest-rate decisions, or shifts in demand. ${NAMES[a]} moved ${thr}% or more in a day on ${big} of the ${ds.length - 1} days stored up to ${fmtDay(M.days[R.day])}. ${a === "BTC" ? "Bitcoin trades around the clock and has historically swung more than gold." : "Gold usually moves less than Bitcoin, but it still reacts to interest rates, inflation and the US dollar."}</p>`;
-  }
-  async function deterministicAnswer(q, a) {
-    const ql = q.toLowerCase();
-    if (/buy|sell|invest now|hold/.test(ql)) return answerBuySell(a);
-    if (/much|volatil|swing/.test(ql)) return answerVolatility(a);
-    if (/happen|today|move|why|news/.test(ql)) return answerToday(a);
-    return `<strong>${esc(q)}</strong><p style="margin-top:6px">Try one of the suggested questions, such as \u201cShould I buy or sell?\u201d, \u201cWhat happened today?\u201d or \u201cWhy do prices move so much?\u201d.</p>`;
-  }
+  /* ---------- Shared safe formatting for generated text ---------- */
   // Minimal safe formatting for optional LLM text: escape everything, then allow **bold** and line breaks.
   function formatLlmText(t) {
     return esc(t).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br>");
   }
-  // Optional hook: POST /api/v1/ask (OpenRouter LLM). Only called on an explicit Ask, and only if the
-  // backend advertises the route. Returns null to fall back to the deterministic answer.
-  async function tryLlmAsk(q, a) {
-    const caps = await capabilities();
-    if (!caps.ask) return null;
-    const m = movementsOn(R.day, a)[0] || null;
-    const res = await optionalPost(OPTIONAL.ask, {
-      question: q,
-      asset_id: a,
-      as_of_date: M.days[R.day],
-      movement_id: m ? m.movement_id : null,
-      context: { replay_day_index: R.day + 1, practice_portfolio: { holdings_usd: round2(portfolioAt(R.day).qty[a] * (priceOn(a, R.day) || { price: 0 }).price), cash_usd: round2(portfolioAt(R.day).cash) } },
-    });
-    if (!res || res.status === "unavailable" || typeof res.answer !== "string" || !res.answer.trim()) return null;
-    const cites = Array.isArray(res.citations) ? res.citations : [];
-    let html = `<div class="llm-answer"><p>${formatLlmText(res.answer.trim())}</p></div>`;
-    if (cites.length) {
-      const anyRel = cites.some((c) => { const m = relevanceMeta(c); return m.label || m.why; });
-      if (!anyRel) html += `<div class="source"><span>Sources: ${cites.map((c) => linkHtml(c.url, c.title || c.publisher || "source")).join(" \u00b7 ")}</span></div>`;
-      else html += `<div class="cite-list"><div class="cite-head">Sources</div><ul>${cites.map((c) => `<li>${linkHtml(c.url, cleanTitle(c.title || c.publisher || "source"))}${c.publisher ? ` <span class="caption">\u00b7 ${esc(c.publisher)}</span>` : ""}${relevanceBlock(c)}</li>`).join("")}</ul></div>`;
-    }
-    if (/buy|sell/.test(q.toLowerCase())) html += `<div style="margin-top:8px">${answerBuySell(a)}</div>`;
-    return html;
-  }
-  const round2 = (v) => Math.round(Number(v || 0) * 100) / 100;
-
-  function renderAsk() {
-    $("#ask-suggest").innerHTML = SUGGEST.map((q) => `<button type="button" class="chip" data-q="${esc(q)}">${esc(q)}</button>`).join("");
-    $$("#ask-suggest [data-q]").forEach((b) => b.addEventListener("click", () => ask(b.dataset.q)));
-    const log = $("#ask-log");
-    if (log.dataset.busy === "1") return;
-    if (!askHistory.length) { log.innerHTML = `<div class="empty">Ask about ${NAMES[R.panelAsset]} on ${fmtDay(M.days[R.day])}. Answers use only data stored up to this replay day and cite their sources.</div>`; return; }
-    log.innerHTML = askHistory.map((h) => `<div class="bubble q">${esc(h.q)}</div><div class="bubble a">${h.a}</div>`).join("");
-  }
-  async function ask(q) {
-    if (!M.ready) return;
-    const a = R.panelAsset, day = M.days[R.day];
-    const log = $("#ask-log");
-    log.dataset.busy = "1";
-    log.innerHTML = askHistory.map((h) => `<div class="bubble q">${esc(h.q)}</div><div class="bubble a">${h.a}</div>`).join("") + `<div class="bubble q">${esc(q)}</div><div class="bubble a" role="status"><span class="caption">Looking up stored prices and context\u2026</span><div class="skeleton" style="width:80%"></div><div class="skeleton"></div></div>`;
-    let ans = await tryLlmAsk(q, a);
-    if (!ans) ans = await deterministicAnswer(q, a);
-    log.dataset.busy = "0";
-    if (a !== R.panelAsset || day !== M.days[R.day]) { renderAsk(); return; }
-    askHistory.push({ q: `${q} \u00b7 ${a} \u00b7 ${fmtDay(day).replace(" 2026", "")}`, a: ans });
-    if (askHistory.length > 3) askHistory.shift();
-    renderAsk();
-  }
-  $("#ask-form").addEventListener("submit", (e) => { e.preventDefault(); const v = $("#ask-input").value.trim(); if (v) { ask(v); $("#ask-input").value = ""; } });
 
   /* ---------- Optional news-scenario slot (POST /api/v1/news/scenarios) ---------- */
   let scenarioKey = null;
@@ -1019,7 +1044,7 @@
     const months = monthList();
     if (!A.month || !months.includes(A.month)) A.month = months[months.length - 1];
     const lastMonth = months[months.length - 1];
-    const lastDay = M.dates.BTC[M.dates.BTC.length - 1];
+    const lastDay = [M.dates.BTC[M.dates.BTC.length - 1], M.dates.XAU[M.dates.XAU.length - 1]].filter(Boolean).sort().pop();
     $("#month-grid").innerHTML = months.map((ym) => {
       const rb = monthReturn("BTC", ym), rx = monthReturn("XAU", ym);
       const f = (v) => (v === null ? `<span class="muted">\u2013</span>` : `<span class="${v > 0 ? "pos" : "neg"}">${pct(v)}</span>`);
@@ -1028,8 +1053,8 @@
     }).join("");
     $$("#month-grid .month").forEach((b) => b.addEventListener("click", () => { A.month = b.dataset.month; renderArchive(); }));
     const mv = M.movements.BTC.concat(M.movements.XAU).filter((m) => mDate(m).startsWith(A.month)).sort((x, y) => mDate(x).localeCompare(mDate(y)));
-    $("#month-detail").innerHTML = `<h3>${fmtMon(A.month)}: ${mv.length} notable move${mv.length === 1 ? "" : "s"}</h3>` +
-      (mv.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Asset</th><th class="n">Change</th><th class="n">News</th><th class="n">Macro</th><th><span class="sr-only">Context</span></th></tr></thead><tbody>${mv.map((m) => `<tr><td>${esc(fmtDay(mDate(m)).replace(/ 20(\d\d)$/, " '$1"))}</td><td>${esc(m.asset_id)}</td><td class="n ${m.return_pct > 0 ? "pos" : "neg"}">${pct(m.return_pct, 2)}</td><td class="n">${Number(m.linked_articles_count || 0)}</td><td class="n">${Number(m.linked_macros_count || 0)}</td><td><button type="button" class="link-btn" data-context="${esc(m.movement_id)}" aria-expanded="false">Context</button></td></tr><tr class="ctx-row" data-for="${esc(m.movement_id)}" hidden><td colspan="6"><div class="ctx"></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty" style="margin-top:8px">No notable moves recorded this month.</div>`);
+    $("#month-detail").innerHTML = `<h3>${fmtMon(A.month)}: ${mv.length} big price move${mv.length === 1 ? "" : "s"}</h3><p class="caption" style="margin:4px 0 10px">Days when Gold moved ${esc(archiveThreshold("XAU", mv))}% or more, or Bitcoin ${esc(archiveThreshold("BTC", mv))}% or more.</p>` +
+      (mv.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Asset</th><th class="n">Change</th><th class="n">News</th><th class="n">Macro</th><th><span class="sr-only">Context</span></th></tr></thead><tbody>${mv.map((m) => `<tr><td>${esc(fmtDay(mDate(m)).replace(/ 20(\d\d)$/, " '$1"))}</td><td>${esc(m.asset_id)}</td><td class="n ${m.return_pct > 0 ? "pos" : "neg"}">${pct(m.return_pct, 2)}</td><td class="n">${Number(m.linked_articles_count || 0)}</td><td class="n">${Number(m.linked_macros_count || 0)}</td><td><button type="button" class="link-btn" data-context="${esc(m.movement_id)}" aria-expanded="false">Context</button></td></tr><tr class="ctx-row" data-for="${esc(m.movement_id)}" hidden><td colspan="6"><div class="ctx"></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty" style="margin-top:8px">No big price moves recorded this month.</div>`);
     $$("#month-detail [data-context]").forEach((b) => b.addEventListener("click", async () => {
       const row = $(`#month-detail .ctx-row[data-for="${CSS.escape(b.dataset.context)}"]`);
       const open = row.hidden;
@@ -1042,6 +1067,14 @@
       cell.innerHTML = evidenceBlock(m, ex);
     }));
     drawArchiveChart();
+  }
+  function archiveThreshold(asset, moves) {
+    // Prefer the threshold stored with the recorded movements, so the caption matches the data.
+    const all = M.movements[asset] || [];
+    const inMonth = moves.filter((m) => m.asset_id === asset);
+    const latest = inMonth[inMonth.length - 1] || all[all.length - 1];
+    const t = latest && latest.threshold_pct;
+    return typeof t === "number" && Number.isFinite(t) ? t : MOVE_THRESHOLDS[asset];
   }
   function isMonthEnd(d) { const x = new Date(d + "T00:00:00Z"); const y = new Date(x); y.setUTCDate(y.getUTCDate() + 1); return y.getUTCMonth() !== x.getUTCMonth(); }
 
@@ -1149,11 +1182,23 @@
       $("#bt-chart").innerHTML = "";
     } finally {
       A.btBusy = false; $("#bt-run").disabled = false;
+      if (btPending) { btPending = false; scheduleBacktest(); }
     }
   }
   $("#backtest-form").addEventListener("submit", (e) => { e.preventDefault(); A.asset = $("#bt-asset").value; A.cat = $("#bt-cat").value; runBacktest(); });
-  $("#bt-asset").addEventListener("change", (e) => { A.asset = e.target.value; });
-  $("#bt-cat").addEventListener("change", (e) => { A.cat = e.target.value; });
+  // v1.3: changing the asset or category re-runs the backtest automatically (debounced). The button still works.
+  let btDebounce = null;
+  let btPending = false;
+  function scheduleBacktest() {
+    clearTimeout(btDebounce);
+    btDebounce = setTimeout(() => {
+      btDebounce = null;
+      if (A.btBusy) { btPending = true; return; }
+      runBacktest();
+    }, 300);
+  }
+  $("#bt-asset").addEventListener("change", (e) => { A.asset = e.target.value; scheduleBacktest(); });
+  $("#bt-cat").addEventListener("change", (e) => { A.cat = e.target.value; scheduleBacktest(); });
 
   async function loadArchive() {
     if (!M.ready) return;
@@ -1197,16 +1242,29 @@
     const strip = $("#freshness-strip");
     if (!d || typeof d !== "object") { strip.hidden = true; return; }
     F.data = d;
+    F.checkFailed = false;
     const through = freshnessDate(d);
     const kg = d.knowledge_graph && typeof d.knowledge_graph.schema_version === "string" ? d.knowledge_graph.schema_version : "";
     const parts = [];
     parts.push(through ? "Data through " + through : "Data date unavailable");
     if (kg) parts.push("KG v" + kg);
-    const stale = d.is_stale === true;
-    if (stale && Number.isFinite(Number(d.price_days_behind)) && d.price_days_behind !== null) {
-      const n = Number(d.price_days_behind);
+    // v1.4.1: price freshness counts only market closes that should already be stored.
+    const closes = d.price_close_status && typeof d.price_close_status === "object" ? d.price_close_status : null;
+    const stale = closes ? closes.is_stale === true : d.is_stale === true;
+    const behindValue = closes ? closes.days_behind : d.price_days_behind;
+    if (stale && behindValue !== null && behindValue !== undefined && Number.isFinite(Number(behindValue))) {
+      const n = Number(behindValue);
       if (n > 0) parts.push(n + (n === 1 ? " day behind" : " days behind"));
-    } else if (!stale) parts.push("Up to date");
+    } else if (stale && closes) parts.push("Price data unavailable");
+    else if (!stale) parts.push(closes && closes.next_close_label ? "Up to date — next close at " + closes.next_close_label : "Up to date");
+    clearTimeout(F.closeTimer);
+    if (closes && closes.next_close_utc) {
+      const delay = Date.parse(closes.next_close_utc) - Date.parse(d.as_of_utc);
+      if (Number.isFinite(delay)) {
+        // Read-only recheck after the next close; never downloads new market data.
+        F.closeTimer = setTimeout(() => { if (!F.busy) loadFreshness(); }, Math.min(Math.max(delay, 0) + 1000, 2147483647));
+      }
+    }
     $("#freshness-label").textContent = parts.join(" \u00b7 ");
     strip.classList.toggle("is-stale", stale);
     strip.classList.toggle("is-fresh", !stale);
@@ -1214,10 +1272,11 @@
     btn.textContent = stale ? "Update to today" : "Refresh";
     btn.hidden = !F.canRefresh;
     strip.hidden = false;
+    renderReplayEnd();
   }
   async function loadFreshness() {
     const caps = await capabilities();
-    if (!caps.freshness) { $("#freshness-strip").hidden = true; return null; }
+    if (!caps.freshness) { $("#freshness-strip").hidden = true; F.checkFailed = !F.data; renderReplayEnd(); return null; }
     F.canRefresh = !!caps.refresh;
     try {
       const d = await api("/api/v1/freshness");
@@ -1225,12 +1284,15 @@
       return d;
     } catch (e) {
       if (!F.data) $("#freshness-strip").hidden = true;
+      F.checkFailed = !F.data;
+      renderReplayEnd();
       return null;
     }
   }
   function setFreshConfirm(open) {
     $("#freshness-confirm").hidden = !open;
     $("#freshness-btn").setAttribute("aria-expanded", open ? "true" : "false");
+    $$(".js-replay-update").forEach((b) => b.setAttribute("aria-expanded", open ? "true" : "false"));
   }
   function showFreshBanner(kind, msg) {
     const b = $("#freshness-banner");
@@ -1246,6 +1308,7 @@
     st.hidden = !busy;
     $("#freshness-status-text").textContent = busy ? "Updating data\u2026 Fetching missing prices, news, and macro data, then rebuilding the knowledge graph." : "";
     $("#freshness-strip").setAttribute("aria-busy", busy ? "true" : "false");
+    renderReplayEnd();
   }
   function countAdded(src, key) {
     const v = src && typeof src === "object" ? Number(src[key]) : NaN;
@@ -1270,13 +1333,18 @@
     return msg;
   }
   async function reloadAfterRefresh() {
+    loadHoldingPeriods();
     explainCache.clear();
     linkedMacrosPromise = null;
     try {
       await loadMarket();
-      await refreshWallet();
+      // The range only grows; keep the user's current and furthest day so new days are walked one by one.
       if (R.day > M.days.length - 1) R.day = M.days.length - 1;
       if (R.maxDay > M.days.length - 1) R.maxDay = M.days.length - 1;
+      renderReplay();
+      ADV.tries = 0;
+      loadAdvice();
+      await refreshWallet();
       renderReplay();
       renderDayPanel();
       if (state.archiveLoaded) {
@@ -1309,19 +1377,58 @@
       showFreshBanner("error", "The update could not be completed: " + detail + " Your existing data is unchanged. You can try again later.");
     } finally {
       setFreshBusy(false);
-      $("#freshness-btn").focus({ preventScroll: true });
+      const failed = $("#freshness-banner").className.indexOf("is-error") >= 0 && !$("#freshness-banner").hidden;
+      if (failed) {
+        F.returnButton = null;
+        $("#freshness-btn").focus({ preventScroll: true });
+      } else restoreFreshFocus(true);
     }
+  }
+  function restoreFreshFocus(finished) {
+    const source = F.returnButton;
+    F.returnButton = null;
+    if (source) {
+      let target = source;
+      if (finished) {
+        const scope = source.closest(".replay-daynav-desktop, #mobile-bar");
+        const next = scope && scope.querySelector(".js-next");
+        if (next && !next.disabled) target = next;
+      }
+      if (target.disabled) {
+        // Keep keyboard users in place when both replay controls are disabled.
+        const notes = target.closest("#mobile-bar")
+          ? $(".replay-day-notes-mobile") : $(".replay-day-notes-desktop");
+        if (notes) { notes.setAttribute("tabindex", "-1"); target = notes; }
+      }
+      if (target.getClientRects().length) {
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "nearest" });
+        return;
+      }
+    }
+    $("#freshness-btn").focus({ preventScroll: true });
   }
   $("#freshness-btn").addEventListener("click", () => {
     if (F.busy) return;
+    if (!F.openingFromReplay) F.returnButton = null;
+    F.openingFromReplay = false;
     const open = $("#freshness-confirm").hidden;
     if (open) $("#freshness-banner").hidden = true;
     setFreshConfirm(open);
     if (open) $("#freshness-yes").focus({ preventScroll: true });
   });
-  $("#freshness-no").addEventListener("click", () => { setFreshConfirm(false); $("#freshness-btn").focus({ preventScroll: true }); });
-  $("#freshness-confirm").addEventListener("keydown", (e) => { if (e.key === "Escape" && !F.busy) { setFreshConfirm(false); $("#freshness-btn").focus({ preventScroll: true }); } });
+  $("#freshness-no").addEventListener("click", () => { setFreshConfirm(false); restoreFreshFocus(false); });
+  $("#freshness-confirm").addEventListener("keydown", (e) => { if (e.key === "Escape" && !F.busy) { setFreshConfirm(false); restoreFreshFocus(false); } });
   $("#freshness-yes").addEventListener("click", confirmRefresh);
+  // When the user comes back after some time, re-check freshness (read-only; never refreshes data).
+  async function recheckFreshnessOnReturn() {
+    if (!window.__appReady || F.busy || document.hidden) return;
+    await loadFreshness();
+    renderReplayEnd();
+  }
+  document.addEventListener("visibilitychange", recheckFreshnessOnReturn);
+  window.addEventListener("focus", recheckFreshnessOnReturn);
+
   $("#freshness-dismiss").addEventListener("click", () => { $("#freshness-banner").hidden = true; $("#freshness-btn").focus({ preventScroll: true }); });
 
 
@@ -1617,12 +1724,207 @@
   }
 
   /* ---------- Boot ---------- */
+  /* ---------- v1.3: daily agent advice (Buy / Sell / Wait) ---------- */
+  const ADV = { days: null, status: "idle", tries: 0, stale: false, token: 0, timer: null };
+  const ADVICE_CLASS = { Buy: "advice-buy", Sell: "advice-sell", Wait: "advice-wait" };
+  const ADVICE_NAMES = { BTC: "Bitcoin", XAU: "Gold" };
+
+  function adviceBadgeHtml(asset, day) {
+    if (!ADV.days) return `<span class="muted">${ADV.status === "computing" ? "preparing\u2026" : "\u2013"}</span>`;
+    const entry = ADV.days[day] && ADV.days[day][asset];
+    if (ADV.stale) {
+      const close = closeOnOrBefore(asset, day);
+      // Do not show an earlier day's advice as if it belonged to a newly added close.
+      if (close && (!entry || entry.origin_date < close.date)) return '<span class="muted">preparing'+String.fromCharCode(0x2026)+'</span>';
+    }
+    if (!entry) return `<span class="muted" title="Not enough earlier data to train the models on this day">\u2013</span>`;
+    const label = `${ADVICE_NAMES[asset]} agent advice on ${fmtDay(day)}: ${entry.advice}`;
+    return `<span class="advice-badge ${ADVICE_CLASS[entry.advice] || "advice-wait"}">${esc(entry.advice)}</span>` +
+      `<button type="button" class="tip-btn advice-tip" data-advice-reason="${esc(entry.reason)}" data-advice-label="${esc(label)}" aria-label="Why ${esc(label)}">?</button>`;
+  }
+
+  function renderReplayAdvice() {
+    if (!M.ready || !M.days.length) return;
+    const day = M.days[R.day];
+    const b = $("#replay-advice-btc"), x = $("#replay-advice-xau");
+    if (b) b.innerHTML = adviceBadgeHtml("BTC", day);
+    if (x) x.innerHTML = adviceBadgeHtml("XAU", day);
+  }
+
+  async function loadAdvice() {
+    if (!M.ready) return;
+    if (ADV.timer) { clearTimeout(ADV.timer); ADV.timer = null; }
+    const token = ++ADV.token;
+    ADV.status = "loading";
+    try {
+      const all = M.dates.BTC.concat(M.dates.XAU).sort();
+      let d;
+      if (!all.length) d = await api("/api/v1/advice/daily");
+      else {
+        const first = all[0], last = all[all.length - 1];
+        const dayMs = 86400000;
+        // Split long ranges to respect the API's request limit.
+        const startDay = (Date.parse(last) - Date.parse(first)) / dayMs > 1500 && first < REPLAY_START && last >= REPLAY_START ? REPLAY_START : first;
+        let cursor = Date.parse(startDay);
+        const endMs = Date.parse(last);
+        do {
+          const chunkEnd = Math.min(endMs, cursor + 1500 * dayMs);
+          const q = "?start=" + new Date(cursor).toISOString().slice(0, 10) + "&end=" + new Date(chunkEnd).toISOString().slice(0, 10);
+          const part = await api("/api/v1/advice/daily" + q);
+          if (!d) d = { ...part, days: { ...(part.days || {}) } };
+          else {
+            d.days = { ...d.days, ...(part.days || {}) };
+            d.stale = d.stale || part.stale;
+            if (part.status === "computing") d.status = "computing";
+          }
+          cursor = chunkEnd + dayMs;
+          if (d.status === "computing" || token !== ADV.token) break;
+        } while (cursor <= endMs);
+      }
+      if (token !== ADV.token) return;
+      if (d.status === "computing") {
+        ADV.status = "computing"; ADV.days = null; ADV.stale = false;
+      } else {
+        ADV.status = "ready"; ADV.days = d.days || {}; ADV.stale = !!d.stale;
+      }
+      if ((d.status === "computing" || d.stale) && ADV.tries < 120) {
+        ADV.tries++;
+        ADV.timer = setTimeout(() => { ADV.timer = null; loadAdvice(); }, ADV.tries <= 12 ? 5000 : 15000);
+      }
+    } catch (e) {
+      if (token !== ADV.token) return;
+      ADV.status = "error"; ADV.days = null; ADV.stale = false;
+    }
+    renderReplayAdvice();
+  }
+
+  /* ---------- v1.3.1: Start & Learn holding periods ---------- */
+  const HP = { data: null, view: null, token: 0 };
+  function hpReturn(v) {
+    if (v === null || v === undefined || !Number.isFinite(Number(v))) return "\u2013";
+    const n = Number(v);
+    const text = Math.abs(n).toFixed(n !== 0 && Math.abs(n) < 0.1 ? 2 : 1);
+    if (Number(text) === 0) return "0.0%";
+    return (n > 0 ? "+" : "\u2212") + text + "%";
+  }
+  function hpAssetHtml(a) {
+    const periods = a.periods || [];
+    const tip = (key, text) => `<span class="hp-tip" data-hp-tip="${key}">${text}</span>`;
+    const head = periods.map((p) => `<th scope="col" class="n">${esc(p.label)}${p.days === 30 || p.days === 365 ? `<span class="hp-sub">${p.days} days</span>` : ""}</th>`).join("");
+    const ret = (v) => {
+      const text = hpReturn(v);
+      const cls = text.startsWith("+") ? "pos" : text.startsWith("\u2212") ? "neg" : "";
+      return `<td class="n ${cls}">${text}</td>`;
+    };
+    const row = (label, render) => `<tr><th scope="row">${label}</th>${periods.map(render).join("")}</tr>`;
+    const range = a.start_date && a.end_date ? `${esc(fmtDay(a.start_date))} &ndash; ${esc(fmtDay(a.end_date))}` : "No price history";
+    return `<div class="hp-asset hp-${esc(String(a.asset_id).toLowerCase())}" data-hp-asset="${esc(a.asset_id)}">
+      <h3>${esc(a.name)} <span class="caption">${esc(a.asset_id)}</span></h3>
+      <p class="caption hp-range">${range}</p>
+      <div class="hp-cards">
+        <div class="hp-card-help" role="group" aria-label="Explanation of terms">
+          ${tip("holding-gain", "Gain")}
+          ${tip("holding-median", "Median return")}
+          ${tip("holding-extremes", "Worst return")}
+          ${tip("holding-best", "Best return")}
+          ${tip("holding-windows", "Periods")}
+        </div>${periods.map((p) => {
+          const value = (v) => {
+            const text = hpReturn(v);
+            const cls = text.startsWith("+") ? "pos" : text.startsWith("\u2212") ? "neg" : "";
+            return `<dd class="${cls}">${text}</dd>`;
+          };
+          return `<div class="hp-period">
+            <div class="hp-period-head"><h4>${esc(p.label)}${p.days === 30 || p.days === 365 ? ` <span class="caption">(${p.days} days)</span>` : ""}</h4><span class="caption">${Number(p.windows).toLocaleString("en-US")} periods</span></div>
+            <div class="hp-period-gain"><span>Ended with a gain</span><strong>${p.windows ? Number(p.gain_share_pct).toFixed(1) + "%" : "&ndash;"}</strong></div>
+            <span class="hp-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, Number(p.gain_share_pct || 0))).toFixed(1)}%"></i></span>
+            <dl><div><dt>Worst return</dt>${value(p.worst_return_pct)}</div><div><dt>Median return</dt>${value(p.median_return_pct)}</div><div><dt>Best return</dt>${value(p.best_return_pct)}</div></dl>
+          </div>`;
+        }).join("")}
+      </div>
+      <div class="hp-table-wrap">
+        <table class="hp-table">
+          <caption class="sr-only">${esc(a.name)} results by holding period</caption>
+          <thead><tr><td></td>${head}</tr></thead>
+          <tbody>
+            ${row(tip("holding-gain", "Ended with a gain"), (p) => p.windows ? `<td class="n"><strong>${Number(p.gain_share_pct).toFixed(1)}%</strong><span class="hp-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, Number(p.gain_share_pct))).toFixed(1)}%"></i></span></td>` : '<td class="n">&ndash;</td>')}
+            ${row(tip("holding-median", "Median return"), (p) => ret(p.median_return_pct))}
+            ${row(tip("holding-extremes", "Worst return"), (p) => ret(p.worst_return_pct))}
+            ${row(tip("holding-best", "Best return"), (p) => ret(p.best_return_pct))}
+            ${row(tip("holding-windows", "Number of periods"), (p) => `<td class="n">${Number(p.windows).toLocaleString("en-US")}</td>`)}
+          </tbody>
+        </table>
+      </div>
+      <div class="hp-takeaway">${(a.takeaways || []).map((s) => `<p>${esc(s)}</p>`).join("")}</div>
+    </div>`;
+  }
+  function hpSummaryHtml(d) {
+    const columns = [[1, "1 day"], [30, "1 month"], [365, "1 year"]];
+    let html = '<table class="hp-summary-table"><caption class="sr-only">Percentage of past holding periods that ended with a gain</caption><thead><tr><td></td>';
+    columns.forEach(([, label]) => { html += '<th scope="col">' + label + '</th>'; });
+    html += '</tr></thead><tbody>';
+    [["BTC", "Bitcoin"], ["XAU", "Gold"]].forEach(([id, name]) => {
+      const a = d.assets && d.assets[id];
+      const periods = (a && a.periods) || [];
+      html += '<tr data-hp-summary="' + id + '"><th scope="row">' + name + '</th>';
+      columns.forEach(([days]) => {
+        const p = periods.find((x) => Number(x.days) === days);
+        const ok = p && p.windows && p.gain_share_pct !== null && p.gain_share_pct !== undefined && Number.isFinite(Number(p.gain_share_pct));
+        html += '<td>' + (ok ? Number(p.gain_share_pct).toFixed(1) + '%' : '&ndash;') + '</td>';
+      });
+      html += '</tr>';
+    });
+    return html + '</tbody></table>';
+  }
+  function renderHoldingPeriods() {
+    const rootEl = $("#holding-periods-content");
+    if (!rootEl || !HP.data) return;
+    const d = HP.data;
+    if (!HP.view) HP.view = window.matchMedia && window.matchMedia("(max-width: 760px)").matches ? "BTC" : "both";
+    const summary = $("#holding-periods-summary");
+    if (summary) summary.innerHTML = hpSummaryHtml(d);
+    const assets = ["BTC", "XAU"].map((k) => d.assets && d.assets[k]).filter(Boolean);
+    const shown = assets.filter((a) => HP.view === "both" || HP.view === a.asset_id);
+    $$("[data-hp-view]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.hpView === HP.view)));
+    const sources = assets.map((a) => {
+      const list = (a.sources || []).map((s) => `${linkHtml(s.url, s.name)} (${Number(s.count).toLocaleString("en-US")} daily prices)`).join(" and ");
+      return list ? `<span><strong>${esc(a.name)}:</strong> ${list}</span>` : "";
+    }).join("");
+    rootEl.innerHTML = `<div class="hp-grid${shown.length === 1 ? " single" : ""}">${shown.map(hpAssetHtml).join("")}</div>
+      <p class="small secondary hp-method"><strong>How these numbers are calculated.</strong> ${esc(d.method)}</p>
+      <p class="caption hp-sources">Sources of daily closing prices: ${sources}</p>`;
+  }
+  async function loadHoldingPeriods() {
+    const rootEl = $("#holding-periods-content");
+    if (!rootEl) return;
+    const token = ++HP.token;
+    try {
+      const d = await api("/api/v1/learn/holding-periods");
+      if (token !== HP.token) return;
+      HP.data = d;
+      renderHoldingPeriods();
+    } catch (e) {
+      if (token !== HP.token) return;
+      rootEl.innerHTML = "";
+      const summary = $("#holding-periods-summary") || rootEl;
+      summary.innerHTML = '<div class="empty"><p>The holding-period comparison could not be loaded.</p><button type="button" class="btn btn-secondary" id="hp-retry">Try again</button></div>';
+      HP.data = null;
+      $("#hp-retry").addEventListener("click", loadHoldingPeriods);
+    }
+  }
+  $$("[data-hp-view]").forEach((b) => b.addEventListener("click", () => {
+    HP.view = b.dataset.hpView;
+    renderHoldingPeriods();
+  }));
+  /* ---------- end holding periods ---------- */
+
   async function boot() {
     setTheme(root.getAttribute("data-theme") === "dark" ? "dark" : "light", false);
     renderStepper();
     const params = new URLSearchParams(location.search);
     capabilities();
     loadCpi();
+    loadHoldingPeriods();
     try {
       await loadMarket();
       await refreshWallet();
@@ -1640,6 +1942,7 @@
     if (params.get("day")) { R.day = Math.max(0, Math.min(M.days.length - 1, Number(params.get("day")) - 1)); R.maxDay = Math.max(R.maxDay, R.day); }
     if (params.get("asset") === "XAU") { R.asset = "XAU"; R.panelAsset = "XAU"; }
     renderReplay();
+    loadAdvice();
     showView(VIEWS.includes(params.get("tab")) ? params.get("tab") : "learn");
     loadFreshness();
     if (params.get("step")) goStep(Number(params.get("step")) - 1);

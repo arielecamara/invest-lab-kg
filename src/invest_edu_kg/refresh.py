@@ -13,7 +13,7 @@ import os
 import shutil
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +85,93 @@ def _days_behind(latest: str | None, today: date) -> int | None:
     return max((today - date.fromisoformat(str(latest)[:10])).days, 0)
 
 
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    first = date(year, month, 1)
+    return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+
+
+def _market_close(asset: str, day: date) -> datetime | None:
+    """When the daily close becomes available. Gold closes at 17:00 New York time on weekdays.
+
+    US daylight-saving rules are computed here so this also works on Windows without tzdata.
+    """
+    if asset == "BTC":
+        return datetime.combine(day + timedelta(days=1), time.min, tzinfo=UTC)
+    if day.weekday() >= 5:
+        return None
+    dst_start = _nth_weekday(day.year, 3, 6, 2)   # second Sunday of March
+    dst_end = _nth_weekday(day.year, 11, 6, 1)    # first Sunday of November
+    hour = 21 if dst_start < day < dst_end else 22
+    return datetime.combine(day, time(hour), tzinfo=UTC)
+
+
+def _amsterdam_label(instant: datetime) -> str:
+    def last_sunday(year: int, month: int) -> date:
+        first_next = date(year, month + 1, 1)
+        last = first_next - timedelta(days=1)
+        return last - timedelta(days=(last.weekday() - 6) % 7)
+
+    start = datetime.combine(last_sunday(instant.year, 3), time(1), tzinfo=UTC)
+    end = datetime.combine(last_sunday(instant.year, 10), time(1), tzinfo=UTC)
+    summer = start <= instant < end
+    local = instant + timedelta(hours=2 if summer else 1)
+    return local.strftime("%H:%M") + (" CEST" if summer else " CET")
+
+
+def _price_close_status(prices: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Count only completed daily closes that are missing; future closes and gold weekends do not count."""
+    now = _as_utc(now)
+    today = now.date()
+    assets: dict[str, Any] = {}
+    missing_dates: set[date] = set()
+    upcoming: list[tuple[datetime, str]] = []
+    complete = True
+
+    for asset in PRICE_ASSETS:
+        latest_raw = prices[asset]["latest_date"]
+        latest = date.fromisoformat(str(latest_raw)[:10]) if latest_raw else None
+        expected: date | None = None
+        for offset in range(0, 10):
+            day = today - timedelta(days=offset)
+            close = _market_close(asset, day)
+            if close is not None and close <= now:
+                expected = day
+                break
+        assert expected is not None
+
+        for offset in range(-1, 10):
+            day = today + timedelta(days=offset)
+            close = _market_close(asset, day)
+            if close is not None and close > now and (latest is None or day > latest):
+                upcoming.append((close, asset))
+                break
+
+        if latest is None:
+            complete = False
+            assets[asset] = {"expected_date": expected.isoformat(), "days_behind": None}
+            continue
+
+        missing: list[date] = []
+        day = latest + timedelta(days=1)
+        while day <= expected:
+            if asset != "XAU" or day.weekday() < 5:
+                missing.append(day)
+            day += timedelta(days=1)
+        missing_dates.update(missing)
+        assets[asset] = {"expected_date": expected.isoformat(), "days_behind": len(missing)}
+
+    upcoming.sort()
+    next_close = upcoming[0][0] if upcoming else None
+    return {
+        "days_behind": len(missing_dates) if complete else None,
+        "is_stale": (not complete) or bool(missing_dates),
+        "assets": assets,
+        "next_close_utc": format_utc(next_close) if next_close else None,
+        "next_close_asset": upcoming[0][1] if upcoming else None,
+        "next_close_label": _amsterdam_label(next_close) if next_close else None,
+    }
+
+
 def get_data_freshness(
     settings: Settings | None = None,
     *,
@@ -101,6 +188,7 @@ def get_data_freshness(
     overall days_behind = max over prices (XAU, BTC), news and macro; overall is_stale
     is true when any of those is stale. Gold trades on weekdays only, so weekends can
     make XAU look 1-2 days behind without missing data.
+    price_close_status counts only completed market closes that are missing (used by the UI).
     """
     s = _resolve_settings(settings, sqlite_path, graph_path)
     now = _as_utc(now_utc)
@@ -211,6 +299,7 @@ def get_data_freshness(
         "macro_observations": macro,
         "knowledge_graph": kg,
         "price_days_behind": max(price_days) if len(price_days) == len(PRICE_ASSETS) else None,
+        "price_close_status": _price_close_status(prices, now),
         "days_behind": overall_days,
         "is_stale": bool(overall_stale),
     }
